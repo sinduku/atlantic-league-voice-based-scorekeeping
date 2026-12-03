@@ -472,7 +472,15 @@ const Index = () => {
       console.error(e);
       const err = e as Error;
       if (err?.name === "TimeoutError") toast.error("Parsing took too long. Try again.");
-      else if (err instanceof TypeError) toast.error("Can't reach the parsing server. Is `npm start` running in server/?");
+      else if (err instanceof TypeError)
+        // the live site parses through the Supabase function; only local dev
+        // uses the Express server, so only there is npm start the fix
+        toast.error(
+          import.meta.env.VITE_PARSE_URL
+            ? "Can't reach the AI parser right now. Shorthand still works: 6-3, F8, K, walk, E5, or the pitch buttons."
+            : "Can't reach the parsing server. Is `npm start` running in server/?",
+          { duration: 8000 }
+        );
       else toast.error(err?.message || "Failed to process play");
     } finally {
       setIsProcessing(false);
