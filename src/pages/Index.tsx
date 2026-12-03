@@ -168,6 +168,15 @@ const Index = () => {
   const [problems, setProblems] = useState<ReplayProblem[]>([]);
   // every pitch of the at bat in progress, until the play that ends it
   const [pendingPitches, setPendingPitches] = useState<PitchCode[]>(restored?.pendingPitches ?? []);
+  // The same pitches, and whether a play is up for review, as of the last key
+  // press rather than the last render. Pitches tapped quickly arrive before
+  // the page re-renders; reading state alone, each press saw the count from
+  // before the one just made and overwrote it, so pitches went missing
+  const pitchesNowRef = useRef(pendingPitches);
+  const reviewingRef = useRef(false);
+  // each render has the latest state, so the refs catch up to it here
+  pitchesNowRef.current = pendingPitches;
+  reviewingRef.current = currentPlay != null;
   const count = countOf(pendingPitches);
   // the play-by-play row the pointer is on, lit up on the spray chart
   const [hoveredPlay, setHoveredPlay] = useState<number | null>(null);
@@ -815,12 +824,14 @@ const Index = () => {
   const addPitch = (code: PitchCode) => {
     if (gameState.final) return toast("The game is over.");
     if (editing != null) return toast("Finish or cancel the edit first.");
-    if (currentPlay) return toast("Confirm or reject the play under review first.");
-    const next = [...pendingPitches, code];
+    if (currentPlay || reviewingRef.current) return toast("Confirm or reject the play under review first.");
+    const next = [...pitchesNowRef.current, code];
+    pitchesNowRef.current = next;
     setPendingPitches(next);
     lastEntry.current = "pitch";
     const outcome = decided(next);
     if (!outcome) return;
+    reviewingRef.current = true;
     const words = outcome === "walk" ? "ball four" : code === "C" ? "strike three looking" : "strike three swinging";
     const play = parseShorthand(outcome === "walk" ? "walk" : code === "C" ? "K looking" : "K swinging", gameState);
     if (play) {
@@ -832,8 +843,9 @@ const Index = () => {
   const undoPitch = () => {
     if (currentPlay) return toast("Confirm or reject the play under review first.");
     // with the at bat's pitches all gone, the last thing entered is a play
-    if (pendingPitches.length <= 1) lastEntry.current = "play";
-    setPendingPitches((prev) => prev.slice(0, -1));
+    if (pitchesNowRef.current.length <= 1) lastEntry.current = "play";
+    pitchesNowRef.current = pitchesNowRef.current.slice(0, -1);
+    setPendingPitches(pitchesNowRef.current);
   };
 
   const handleLineup = (team: Team, lineup: TeamLineup) => setLineups((prev) => ({ ...prev, [team]: lineup }));
