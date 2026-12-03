@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inningsPitched, pitcherKey, pitchingLines, UNNAMED_PITCHER } from "./pitching";
+import { crossedMark, era, inningsPitched, pitcherAlerts, pitcherKey, pitchingLines, UNNAMED_PITCHER } from "./pitching";
 import type { LoggedPlay } from "./boxScore";
 import { INITIAL_GAME_STATE, applyPlayToState, type GameState, type Play } from "@/types/game";
 
@@ -226,5 +226,51 @@ describe("earned runs", () => {
     const log = playGame([holmes.out("A"), holmes.out("B"), reachedOnError("C"), holmes.out("D"), holmes.homer("E")]);
     // the home run comes in the bottom half against the other team's pitcher
     expect(pitchingLines(log).find((l) => l.team === "away")).toMatchObject({ r: 1, er: 1 });
+  });
+});
+
+describe("ERA", () => {
+  it.each([
+    [3, 27, "3.00"],
+    [1, 3, "9.00"],
+    [2, 17, "3.18"],
+    [0, 20, "0.00"],
+    [0, 0, "-.--"],
+    [2, 0, "INF"],
+  ])("%i earned runs in %i outs is %s", (er, outs, expected) => {
+    expect(era(er, outs)).toBe(expected);
+  });
+
+  it("comes from the pitcher's own earned runs and outs", () => {
+    const holmes = by("Clay Holmes");
+    const log = playGame([holmes.single("A"), holmes.homer("B", [{ from: "1st", to: "home", runner: "A" }]), holmes.out("C"), holmes.out("D"), holmes.out("E")]);
+    const line = pitchingLines(log)[0];
+    expect(era(line.er, line.outs)).toBe("18.00");
+  });
+});
+
+describe("pitcher warnings", () => {
+  it("warns at 75 pitches and more firmly at 100", () => {
+    expect(pitcherAlerts(74, 0)).toEqual([]);
+    expect(pitcherAlerts(75, 0)).toEqual([{ level: "watch", text: "75+ pitches" }]);
+    expect(pitcherAlerts(99, 0)).toEqual([{ level: "watch", text: "75+ pitches" }]);
+    expect(pitcherAlerts(100, 0)).toEqual([{ level: "high", text: "100+ pitches" }]);
+    expect(pitcherAlerts(131, 0)).toEqual([{ level: "high", text: "100+ pitches" }]);
+  });
+
+  it("warns once the order comes around a third time", () => {
+    expect(pitcherAlerts(10, 17)).toEqual([]);
+    // the 19th batter is the leadoff man's third look
+    expect(pitcherAlerts(10, 18)).toEqual([{ level: "watch", text: "3rd time through the order" }]);
+    expect(pitcherAlerts(10, 27)).toEqual([{ level: "high", text: "4th time through the order" }]);
+  });
+
+  it("says when a pitch count has just reached a mark, once", () => {
+    expect(crossedMark(74, 75)).toBe(75);
+    expect(crossedMark(75, 76)).toBeNull();
+    expect(crossedMark(99, 100)).toBe(100);
+    // tapping the counter can jump past both
+    expect(crossedMark(70, 101)).toBe(100);
+    expect(crossedMark(100, 99)).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { battingLines, battingTeam, type LoggedPlay, type Team } from "@/lib/boxScore";
-import { inningsPitched, pitchingLines } from "@/lib/pitching";
+import { era, inningsPitched, pitchingLines } from "@/lib/pitching";
 import { sequence } from "@/lib/pitches";
 import { challengeLabel } from "@/lib/challenges";
 
@@ -80,9 +80,9 @@ export function battingCsv(log: LoggedPlay[], info: GameInfo): string {
 }
 
 export function pitchingCsv(log: LoggedPlay[], info: GameInfo): string {
-  const header = ["Team", "Pitcher", "IP", "BF", "H", "R", "ER", "BB", "HBP", "K", "HR", "Pitches", "Strikes"];
+  const header = ["Team", "Pitcher", "IP", "BF", "H", "R", "ER", "BB", "HBP", "K", "HR", "ERA", "Pitches", "Strikes"];
   const rows = pitchingLines(log, info.pitchCounts).map((p) => [
-    info.teamNames[p.team], p.name, inningsPitched(p.outs), p.bf, p.h, p.r, p.er, p.bb, p.hbp, p.k, p.hr, p.pitches, p.strikes,
+    info.teamNames[p.team], p.name, inningsPitched(p.outs), p.bf, p.h, p.r, p.er, p.bb, p.hbp, p.k, p.hr, era(p.er, p.outs), p.pitches, p.strikes,
   ]);
   return toCsv([header, ...rows]);
 }

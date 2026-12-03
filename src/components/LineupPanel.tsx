@@ -19,7 +19,7 @@ import {
   type Lineups,
   type TeamLineup,
 } from "@/lib/lineup";
-import { inningsPitched, pitcherKey, type PitchingLine } from "@/lib/pitching";
+import { era, inningsPitched, pitcherKey, type PitchingLine } from "@/lib/pitching";
 
 interface LineupPanelProps {
   lineups: Lineups;
@@ -31,6 +31,8 @@ interface LineupPanelProps {
   // the pitcher now: pitches and strikes logged pitch by pitch (the at bat in
   // progress included) plus any tapped on the counter
   pitchesNow?: { pitches: number; strikes: number | null };
+  // pitch count and times-through-the-order warnings for the pitcher now
+  alerts?: { level: "watch" | "high"; text: string }[];
   onChange: (team: Team, lineup: TeamLineup) => void;
   onMarkDueUp: (team: Team, slot: number) => void;
   onPitch: (team: Team, pitcher: string, delta: number) => void;
@@ -83,7 +85,7 @@ export function LineupPanel(props: LineupPanelProps) {
                 <p className="font-semibold truncate">{pitcher}</p>
                 <p className="text-xs text-muted-foreground tabular-nums">
                   {line
-                    ? `${inningsPitched(line.outs)} IP · ${line.h} H · ${line.r} R · ${line.er} ER · ${line.bb} BB · ${line.k} K`
+                    ? `${inningsPitched(line.outs)} IP · ${line.h} H · ${line.r} R · ${line.er} ER · ${line.bb} BB · ${line.k} K · ${era(line.er, line.outs)} ERA`
                     : "No batters faced yet"}
                 </p>
               </div>
@@ -115,6 +117,18 @@ export function LineupPanel(props: LineupPanelProps) {
                 {pitchesNow?.strikes != null && pitches > 0 && (
                   <span className="text-xs text-muted-foreground tabular-nums ml-1">{pitchesNow.strikes} strikes</span>
                 )}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {(props.alerts ?? []).map((a) => (
+                  <span
+                    key={a.text}
+                    className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                      a.level === "high" ? "bg-destructive text-destructive-foreground" : "bg-amber-200 text-amber-900"
+                    }`}
+                  >
+                    {a.text}
+                  </span>
+                ))}
               </div>
             </div>
           ) : (

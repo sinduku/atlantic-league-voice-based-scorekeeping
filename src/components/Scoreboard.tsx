@@ -9,6 +9,11 @@ interface ScoreboardProps {
   pitches?: number | null;
   // balls and strikes on the batter now
   count?: { balls: number; strikes: number };
+  // pitch count and times-through-the-order warnings for the pitcher now
+  alerts?: { level: "watch" | "high"; text: string }[];
+  // the shared game view has no count to show: pitches of the at bat in
+  // progress aren't saved until the play that ends it
+  showCount?: boolean;
 }
 
 const Dots = ({ n, of, color, label }: { n: number; of: number; color: string; label: string }) => (
@@ -19,7 +24,7 @@ const Dots = ({ n, of, color, label }: { n: number; of: number; color: string; l
   </div>
 );
 
-export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" }, atBat, pitcher, pitches, count = { balls: 0, strikes: 0 } }: ScoreboardProps) {
+export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" }, atBat, pitcher, pitches, count = { balls: 0, strikes: 0 }, alerts = [], showCount = true }: ScoreboardProps) {
   const bases = [
     { key: "second" as const, cx: 40, cy: 12 },
     { key: "third" as const, cx: 18, cy: 34 },
@@ -93,7 +98,7 @@ export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" }, 
         </div>
 
         {/* Count: three balls and two strikes are the most a batter can stand on */}
-        {!state.final && (
+        {!state.final && showCount && (
           <div className="text-center">
             <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
               Count <span className="tabular-nums font-semibold text-foreground">{count.balls}-{count.strikes}</span>
@@ -136,6 +141,17 @@ export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" }, 
               <span className="text-muted-foreground">Pitching </span>
               <span className="font-semibold">{pitcher}</span>
               {pitches != null && <span className="text-muted-foreground tabular-nums"> · {pitches} pitches</span>}
+              {alerts.map((a) => (
+                <span
+                  key={a.text}
+                  role="status"
+                  className={`ml-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold align-middle ${
+                    a.level === "high" ? "bg-destructive text-destructive-foreground" : "bg-amber-200 text-amber-900"
+                  }`}
+                >
+                  {a.text}
+                </span>
+              ))}
             </span>
           )}
         </div>

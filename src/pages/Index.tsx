@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Download, FileSpreadsheet, FileText, Flag, Keyboard, Pencil, RotateCcw, Trash2, Undo2, X } from "lucide-react";
+import { Download, FileJson, FileSpreadsheet, FileText, Flag, FolderOpen, Keyboard, Link2, Pencil, RotateCcw, Trash2, Undo2, X } from "lucide-react";
+import { shareUrl } from "@/lib/sharedGame";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChallengeDialog } from "@/components/ChallengeDialog";
 import { Scorecard } from "@/components/Scorecard";
+import { BoxScore } from "@/components/BoxScore";
 import { challengeCounts, challengeLabel } from "@/lib/challenges";
 import { VoiceRecorder } from "@/components/VoiceRecorder";
 import { PlayCard } from "@/components/PlayCard";
@@ -66,8 +68,10 @@ import {
   type Lineups,
   type TeamLineup,
 } from "@/lib/lineup";
-import { pitcherKey, pitchingLines } from "@/lib/pitching";
-import { battingCsv, downloadCsv, fileBaseName, pitchingCsv, playByPlayCsv, type GameInfo } from "@/lib/exportCsv";
+import { crossedMark, pitcherAlerts, pitcherKey, pitchingLines } from "@/lib/pitching";
+import { battingCsv, downloadCsv, downloadFile, fileBaseName, pitchingCsv, playByPlayCsv, type GameInfo } from "@/lib/exportCsv";
+import { gameFileText, readGameFile, type OpenedGame } from "@/lib/gameFile";
+import { parseVoiceCommand, type VoiceCommand } from "@/lib/voiceCommands";
 import { type Challenge, type Play, type GameState, INITIAL_GAME_STATE, REGULATION_INNINGS, applyPlayToState } from "@/types/game";
 
 // VITE_PARSE_URL points straight at a deployed endpoint - the GitHub Pages
@@ -167,7 +171,7 @@ const Index = () => {
   const count = countOf(pendingPitches);
   // the play-by-play row the pointer is on, lit up on the spray chart
   const [hoveredPlay, setHoveredPlay] = useState<number | null>(null);
-  const [fieldTab, setFieldTab] = useState<"spray" | "scorecard">("spray");
+  const [fieldTab, setFieldTab] = useState<"spray" | "scorecard" | "box">("spray");
   const [logTab, setLogTab] = useState<"plays" | "lineups">("plays");
 
   const confirmedPlays = log.map((e) => e.play);
@@ -204,12 +208,30 @@ const Index = () => {
     const line = pitching.find((p) => p.team === fielding && p.name.toLowerCase() === pitcherNow.toLowerCase());
     const tapped = pitchCounts[pitcherKey(fielding, pitcherNow)] ?? 0;
     const strikesNow = pendingPitches.filter(isStrike).length;
-    const logged = line?.strikes != null || pendingPitches.length > 0;
+    // a strike count only means something when no pitch was just tapped
+    const logged = tapped === 0 && (line?.strikes != null || pendingPitches.length > 0);
     return {
       pitches: (line?.pitches ?? tapped) + pendingPitches.length,
       strikes: logged ? (line?.strikes ?? 0) + strikesNow : null,
     };
   }, [pitcherNow, pitching, fielding, pitchCounts, pendingPitches]);
+
+  // the pitcher now: how deep he is in the count and in the order
+  const pitcherLine = pitcherNow ? pitching.find((p) => p.team === fielding && p.name.toLowerCase() === pitcherNow.toLowerCase()) : undefined;
+  const alerts = pitcherNow && pitchesNow ? pitcherAlerts(pitchesNow.pitches, pitcherLine?.bf ?? 0) : [];
+  // say so once, the moment a mark is reached, not on every pitch after it
+  const lastSeen = useRef<{ key: string; pitches: number; bf: number } | null>(null);
+  useEffect(() => {
+    if (!pitcherNow || !pitchesNow) return;
+    const key = pitcherKey(fielding, pitcherNow);
+    const now = { key, pitches: pitchesNow.pitches, bf: pitcherLine?.bf ?? 0 };
+    const prev = lastSeen.current;
+    lastSeen.current = now;
+    if (!prev || prev.key !== key) return;
+    const mark = crossedMark(prev.pitches, now.pitches);
+    if (mark) toast.warning(`${pitcherNow} has thrown ${mark} pitches.`);
+    if (prev.bf < 18 && now.bf >= 18) toast.warning(`${pitcherNow} is facing the order a third time.`);
+  }, [pitcherNow, pitchesNow, fielding, pitcherLine?.bf]);
 
   // the player list loads once, after the page, and is ready long before the
   // first play is spoken. lineup names go first so a player on today's card
@@ -257,9 +279,11 @@ const Index = () => {
     }
   }, [log, gameState, teamNames, startedAt, savedCount, lineups, markedUp, pitchCounts, innings, pendingPitches]);
 
-  const ensureGame = async () => {
+  // names can be passed in when they've only just been set, as when a game
+  // file is opened, since state doesn't update until the next render
+  const ensureGame = async (names: Record<Team, string> = teamNames) => {
     if (!gameRequest.current) {
-      gameRequest.current = createGame(teamNames.home, teamNames.away);
+      gameRequest.current = createGame(names.home, names.away);
     }
     const result = await gameRequest.current;
     // a failed insert shouldn't poison the rest of the game, so let the next
@@ -362,6 +386,16 @@ const Index = () => {
   };
 
   const handleTranscript = async (rawTranscript: string, opts: { resolved?: string[]; asAnswer?: boolean } = {}) => {
+    // "confirm", "reject", "undo" and the like, said instead of pressed. What
+    // counts as a command depends on what is on screen (see voiceCommands.ts)
+    if (opts.asAnswer !== false) {
+      const mode = currentPlay ? (question ? "question" : "review") : "idle";
+      const command = parseVoiceCommand(rawTranscript, mode);
+      if (command) {
+        runCommand(command, rawTranscript);
+        return;
+      }
+    }
     if (opts.asAnswer !== false && currentPlay && question) {
       handleAnswerText(rawTranscript);
       return;
@@ -436,6 +470,24 @@ const Index = () => {
     }
   };
 
+  // what was entered last, so "undo" and "scratch that" take back the right thing
+  const lastEntry = useRef<"pitch" | "play">("play");
+
+  const runCommand = (command: VoiceCommand, said: string) => {
+    const heard = `Heard "${said.trim()}"`;
+    if (command === "confirm") return handleConfirm();
+    if (command === "reject") return handleReject();
+    const pitch = command === "undo-pitch" || (command === "undo-last" && lastEntry.current === "pitch" && pendingPitches.length > 0);
+    if (pitch) {
+      if (!pendingPitches.length) return toast(`${heard}, but there's no pitch to take back.`);
+      undoPitch();
+      return toast(`${heard}: took back the last pitch.`);
+    }
+    if (!log.length) return toast(`${heard}, but there's no play to take back.`);
+    if (editing != null) return toast(`${heard}. Finish or cancel the edit first.`);
+    handleUndo();
+  };
+
   const handleTyped = (e: FormEvent) => {
     e.preventDefault();
     const text = typed.trim();
@@ -485,6 +537,7 @@ const Index = () => {
       play = { ...play, pitches, count: pendingPitches.length ? formatCount(countOf(ended)) : play.count ?? null };
     }
     if (isPlateAppearance(play.action) || halfOver) setPendingPitches([]);
+    lastEntry.current = "play";
 
     setLog((prev) => [...prev, { play, before, after, slot }]);
     setGameState(after);
@@ -635,7 +688,10 @@ const Index = () => {
     setLog((prev) => prev.slice(0, -1));
     setGameState(last.before);
     // the at bat it ended is back in progress, unless the next one has begun
-    if (pendingPitches.length === 0) setPendingPitches(pitchesToRestore(last.play));
+    // the newest thing left is then that at bat's last pitch, or the play before
+    const restoredPitches = pendingPitches.length === 0 ? pitchesToRestore(last.play) : pendingPitches;
+    if (pendingPitches.length === 0) setPendingPitches(restoredPitches);
+    lastEntry.current = restoredPitches.length ? "pitch" : "play";
     setProblems((prev) => prev.filter((p) => p.index < playIndex));
     toast(`Undid: ${last.play.description}`);
 
@@ -644,6 +700,88 @@ const Index = () => {
       const removed = await deletePlay(gameId.current, playIndex);
       if ("error" in removed) setSaveError(removed.error);
       else setSavedCount((prev) => Math.max(0, prev - 1));
+    }
+  };
+
+  // ------------------------------------------------ game files (JSON)
+  const fileInput = useRef<HTMLInputElement>(null);
+  // a game file waiting for the scorer to agree to replace the game on screen
+  const [pendingImport, setPendingImport] = useState<OpenedGame | null>(null);
+
+  const exportJson = () =>
+    downloadFile(
+      `${fileBaseName(info())}-game.json`,
+      gameFileText({ teamNames, innings, startedAt, lineups, pitchCounts, markedUp, pendingPitches, log }),
+      "application/json"
+    );
+
+  const handleFileChosen = async (file: File | undefined) => {
+    if (fileInput.current) fileInput.current.value = "";
+    if (!file) return;
+    const opened = readGameFile(await file.text());
+    if ("error" in opened) {
+      toast.error(opened.error);
+      return;
+    }
+    if (log.length > 0 || currentPlay || pendingPitches.length > 0) setPendingImport(opened.game);
+    else openGame(opened.game);
+  };
+
+  // replaces the game on screen with one from a file, then saves it as a new
+  // game in the database, so it can be shared like any other
+  const openGame = async (game: OpenedGame) => {
+    setPendingImport(null);
+    setLog(game.log);
+    setGameState(game.state);
+    setTeamNames(game.teamNames);
+    setInnings(game.innings);
+    setStartedAt(game.startedAt);
+    setLineups(game.lineups);
+    setPitchCounts(game.pitchCounts);
+    setMarkedUp(game.markedUp);
+    setPendingPitches(game.pendingPitches);
+    setProblems(game.problems);
+    setCurrentPlay(null);
+    setReviewBase(null);
+    setResolved([]);
+    setWarnings([]);
+    setPendingSlot(null);
+    setEditing(null);
+    setLastTranscript("");
+    gameRequest.current = null;
+    gameId.current = null;
+    setSavedCount(0);
+    setSaveError(null);
+    toast.success(
+      game.problems.length
+        ? `Opened ${game.log.length} plays. ${game.problems.length} of them don't add up; see the list above the plays.`
+        : `Opened ${game.teamNames.away} at ${game.teamNames.home}, ${game.log.length} plays.`
+    );
+    if (!game.log.length) return;
+    const saved = await ensureGame(game.teamNames);
+    if ("error" in saved) {
+      setSaveError(saved.error);
+      return;
+    }
+    const plays = await replacePlaysFrom(saved.data, 0, game.log.map((e) => e.play));
+    if ("error" in plays) setSaveError(plays.error);
+    else {
+      setSavedCount(game.log.length);
+      setSaveError(null);
+    }
+  };
+
+  // a read-only link to this game, for anyone to follow along. It needs the
+  // game's row in the database, which the first saved play creates
+  const handleShare = async () => {
+    if (!gameId.current) return;
+    const url = shareUrl(window.location.origin, import.meta.env.BASE_URL, gameId.current, innings);
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Link copied. Anyone with it can follow the game, read only.", { description: url });
+    } catch {
+      // clipboard can be blocked; the link is still shown to copy by hand
+      toast("Share this link to let others follow the game:", { description: url, duration: 15000 });
     }
   };
 
@@ -680,6 +818,7 @@ const Index = () => {
     if (currentPlay) return toast("Confirm or reject the play under review first.");
     const next = [...pendingPitches, code];
     setPendingPitches(next);
+    lastEntry.current = "pitch";
     const outcome = decided(next);
     if (!outcome) return;
     const words = outcome === "walk" ? "ball four" : code === "C" ? "strike three looking" : "strike three swinging";
@@ -692,6 +831,8 @@ const Index = () => {
 
   const undoPitch = () => {
     if (currentPlay) return toast("Confirm or reject the play under review first.");
+    // with the at bat's pitches all gone, the last thing entered is a play
+    if (pendingPitches.length <= 1) lastEntry.current = "play";
     setPendingPitches((prev) => prev.slice(0, -1));
   };
 
@@ -815,6 +956,44 @@ const Index = () => {
             <Undo2 className="w-4 h-4 mr-1" /> Undo
           </Button>
 
+          {/* opening a game file works on an empty screen too, so it isn't
+              under Export */}
+          <input
+            ref={fileInput}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            aria-label="Game file to open"
+            onChange={(e) => handleFileChosen(e.target.files?.[0])}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={handleShare}
+            disabled={!gameId.current}
+            title={gameId.current ? "Copy a read-only link to this game" : "Sharing works once the first play is saved to the database"}
+          >
+            <Link2 className="w-4 h-4 mr-1" /> Share
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => fileInput.current?.click()} title="Open a game saved as a JSON file">
+            <FolderOpen className="w-4 h-4 mr-1" /> Open
+          </Button>
+          <AlertDialog open={pendingImport != null} onOpenChange={(open) => !open && setPendingImport(null)}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Replace the game on screen?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Opening {pendingImport ? `${pendingImport.teamNames.away} at ${pendingImport.teamNames.home} (${pendingImport.log.length} plays)` : "this game"}{" "}
+                  replaces the {log.length} plays on screen. Export this game first if you want to keep it.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Keep this game</AlertDialogCancel>
+                <AlertDialogAction onClick={() => pendingImport && openGame(pendingImport)}>Open the file</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="sm" variant="secondary" disabled={log.length === 0}>
@@ -835,6 +1014,9 @@ const Index = () => {
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => downloadCsv(`${fileBaseName(info())}-pitching.csv`, pitchingCsv(log, info()))}>
                 <FileSpreadsheet className="w-4 h-4 mr-2" /> Pitching stats (CSV)
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={exportJson}>
+                <FileJson className="w-4 h-4 mr-2" /> Game file (JSON)
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -876,6 +1058,7 @@ const Index = () => {
             pitcher={pitcherNow}
             pitches={pitchesNow?.pitches ?? null}
             count={count}
+            alerts={alerts}
           />
 
           {editing != null && editedEntry && (
@@ -1020,7 +1203,7 @@ const Index = () => {
         <section className="min-h-0 flex flex-col gap-3" aria-label="The game">
           <LineScore log={log} state={gameState} teamNames={shownTeams} innings={innings} />
 
-          <Tabs value={fieldTab} onValueChange={(v) => setFieldTab(v as "spray" | "scorecard")} className="flex-1 min-h-0 flex flex-col bg-card border rounded-xl p-3">
+          <Tabs value={fieldTab} onValueChange={(v) => setFieldTab(v as "spray" | "scorecard" | "box")} className="flex-1 min-h-0 flex flex-col bg-card border rounded-xl p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <TabsList className="h-8">
                 <TabsTrigger value="spray" className={panelTab}>
@@ -1028,6 +1211,9 @@ const Index = () => {
                 </TabsTrigger>
                 <TabsTrigger value="scorecard" className={panelTab}>
                   Scorecard
+                </TabsTrigger>
+                <TabsTrigger value="box" className={panelTab}>
+                  Box score
                 </TabsTrigger>
               </TabsList>
               {fieldTab === "scorecard" && (
@@ -1067,6 +1253,9 @@ const Index = () => {
                 onHighlight={setHoveredPlay}
                 dueUp={dueUp[cardTeam]}
               />
+            </TabsContent>
+            <TabsContent value="box" className="mt-0 flex-1 min-h-0 overflow-auto data-[state=inactive]:hidden">
+              <BoxScore log={log} teamNames={shownTeams} pitchCounts={pitchCounts} first={batting} />
             </TabsContent>
           </Tabs>
         </section>
@@ -1236,6 +1425,7 @@ const Index = () => {
                 pitching={pitching}
                 pitchCounts={pitchCounts}
                 pitchesNow={pitchesNow}
+                alerts={alerts}
                 onChange={handleLineup}
                 onMarkDueUp={handleMarkDueUp}
                 onPitch={handlePitch}

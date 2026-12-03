@@ -35,8 +35,9 @@ export interface PitchingLine {
   // pitches logged pitch by pitch, plus any tapped on the counter; null
   // when nobody counted
   pitches: number | null;
-  // of those, strikes (fouls and balls in play included); null when no
-  // pitch was logged pitch by pitch, since taps don't say which
+  // of those, strikes (fouls and balls in play included); null unless every
+  // pitch was logged pitch by pitch: a tapped pitch doesn't say which it was,
+  // so a strike count would leave those out
   strikes: number | null;
 }
 
@@ -46,6 +47,14 @@ export const pitcherKey = (team: Team, name: string) => `${team}:${name.trim().t
 
 // 17 outs is 5.2 innings: the digit after the point is outs, not tenths
 export const inningsPitched = (outs: number) => `${Math.floor(outs / 3)}.${outs % 3}`;
+
+// Earned run average: earned runs per nine innings, 27 outs. Before a pitcher
+// has an out it isn't a number: "-.--" with no earned runs, "INF" with some,
+// the way box scores print it
+export function era(er: number, outs: number): string {
+  if (outs <= 0) return er > 0 ? "INF" : "-.--";
+  return ((er * 27) / outs).toFixed(2);
+}
 
 const fieldingTeam = (half: "top" | "bottom"): Team => (half === "top" ? "home" : "away");
 
@@ -153,7 +162,39 @@ export function pitchingLines(log: LoggedPlay[], pitchCounts: Record<string, num
     }
   }
 
+  for (const line of lines.values()) if ((pitchCounts[pitcherKey(line.team, line.name)] ?? 0) > 0) line.strikes = null;
+
   // away pitchers then home, each in the order they came into the game
   const teamRank = (k: string) => (lines.get(k)!.team === "away" ? 0 : 1);
   return [...order].sort((a, b) => teamRank(a) - teamRank(b)).map((k) => lines.get(k)!);
+}
+
+// Warnings a manager watches for: the pitch count getting high, and a starter
+// going through the order a third time, when hitters tend to catch up with
+// him. Counts at or past each mark raise its warning.
+export const PITCH_WARNINGS = [
+  { at: 100, level: "high" as const },
+  { at: 75, level: "watch" as const },
+];
+
+export interface PitcherAlert {
+  level: "watch" | "high";
+  text: string;
+}
+
+export function pitcherAlerts(pitches: number, battersFaced: number): PitcherAlert[] {
+  const alerts: PitcherAlert[] = [];
+  const mark = PITCH_WARNINGS.find((w) => pitches >= w.at);
+  if (mark) alerts.push({ level: mark.level, text: `${mark.at}+ pitches` });
+  // batters 19 to 27 are his third time through a nine-man order
+  const times = Math.floor(battersFaced / 9) + 1;
+  if (times >= 3) alerts.push({ level: times >= 4 ? "high" : "watch", text: `${times === 3 ? "3rd" : `${times}th`} time through the order` });
+  return alerts;
+}
+
+// the warning mark a pitch count just reached, if it reached one: going from
+// 74 to 75 says 75, going from 75 to 76 says nothing
+export function crossedMark(before: number, after: number): number | null {
+  const mark = [...PITCH_WARNINGS].sort((a, b) => b.at - a.at).find((w) => before < w.at && after >= w.at);
+  return mark ? mark.at : null;
 }

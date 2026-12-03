@@ -98,7 +98,9 @@ describe("pitch counts from the log", () => {
     ];
     const [line] = pitchingLines(log, { "home:ace": 2 });
     expect(line.pitches).toBe(10);
-    expect(line.strikes).toBe(3);
+    // two tapped pitches could have been strikes or balls
+    expect(line.strikes).toBeNull();
+    expect(pitchingLines(log)[0]).toMatchObject({ pitches: 8, strikes: 3 });
   });
 
   it("leaves strikes unknown when pitches were only tapped", () => {

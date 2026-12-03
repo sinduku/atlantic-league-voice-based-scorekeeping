@@ -234,7 +234,7 @@ in `src/data/extra-players.txt`.
 - 📋 Lineups for both teams: the batter due up and the pitcher are filled in on every play,
   shorthand included, and a batter out of turn or missing from the lineup is flagged.
   Pinch hitters and pitching changes keep each slot's history
-- ⚾ Pitching lines (IP, BF, H, R, ER, BB, K, HR, pitches and strikes), with a tap counter
+- ⚾ Pitching lines (IP, BF, H, R, ER, ERA, BB, K, HR, pitches and strikes), with a tap counter
   for pitches nobody called. A run is
   charged to the pitcher who put that runner on base, even after a pitching change.
   Earned runs leave out runners who reached on an error, runs that score on an error or
@@ -249,6 +249,23 @@ in `src/data/extra-players.txt`.
 - 📄 Export a PDF game report: line score, spray charts for both teams, batting lines
   and the full play-by-play
 - 📑 Export CSVs of the play-by-play, batting and pitching stats for Excel or Google Sheets
+- 💾 Save the whole game as one JSON file (Export, Game file) and open it again later or on
+  another device (Open). The score, outs and bases are worked out again from the plays,
+  so a file can't carry a score its plays don't add up to; a damaged or wrong file is
+  refused, and opening over a game in progress asks first
+- 🔗 Share: copies a read-only link to the game (`/game/<id>`). Anyone with it sees the
+  scoreboard, line score, spray chart, scorecard, box score and play-by-play, updated
+  every 15 seconds while the game is on. It reads the plays saved to Supabase, so it
+  works once the first play is saved; a seven-inning game's link carries `?innings=7`
+- 📊 Box score tab: batting and pitching lines for both teams as the game goes
+- 🗣️ Hands-free commands: with a play up for review say "confirm" ("yes", "looks good")
+  or "reject" ("no", "scratch that"); with nothing up, "undo" or "scratch that" takes back
+  the last pitch or play, and "undo pitch" / "undo play" say which. While the app is
+  asking about the play, "yes" and "no" stay answers to its question, and only "reject"
+  or "cancel" are commands. A command has to be the whole phrase, so "okay, he singles"
+  is still a play (`src/lib/voiceCommands.ts`)
+- 🚨 Pitch count warnings on the scoreboard and lineup card at 75 and 100 pitches and when
+  a pitcher faces the order a third time, with a one-time alert as each mark is reached
 
 ## Database (Supabase)
 

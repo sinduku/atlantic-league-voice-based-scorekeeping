@@ -1,0 +1,2660 @@
+diff --git a/README.md b/README.md
+index f46ceab..358304d 100644
+--- a/README.md
++++ b/README.md
+@@ -154,6 +154,23 @@ id that is also sent back to the browser (it's printed in the console when a pla
+ fails), so a failed play can be found in the log. `GET /api/health?deep=1` also checks
+ the AI provider accepts the key, for a host's health check.
+ 
++### Runners can't share a base
++
++Before a play is shown for review, `withForcedRunners` in `src/types/game.ts` fills in
++any runner the play forgot to move but who has to move: the man on first when the batter
++walks or singles, and so on up the bases, with the forced-in run and its rbi. A home run
++brings in everyone on base whether the play lists them or not. The AI often sends only
++the batter for "Soto walks", which used to leave runners vanishing and runs uncounted.
++
++### Stress test
++
++`src/lib/stress.test.ts` plays 500 random games (about 40,000 plays, a mix of shorthand
++and the incomplete plays the AI sends) through the same steps as the page, answering
++whatever the app asks at random, and checks after every play that no runner disappears
++or stands on two bases, the outs and score add up, and that the line score, batting runs,
++runs charged to pitchers, the scorecard and a replay of the whole log all agree. It runs
++with the rest of the tests in a few seconds.
++
+ ### Player names
+ 
+ ```bash
+@@ -196,8 +213,24 @@ in `src/data/extra-players.txt`.
+   bunts in front of the plate, doubles in the gaps and corners, triples at the wall.
+   Each dot names its play number, and pointing at a play in the log lights it up.
+   Filled dots are hits, hollow are outs
+-- 👥 The spray chart and the lineup card show the team at bat, and switch when the
+-  side changes
++- 👥 The spray chart, the scorecard and the lineup card show the team at bat, and switch
++  when the side changes
++- 🖥️ Everything on one screen on a laptop (1280 x 800 and up): scoring on the left, the
++  line score with the spray chart or scorecard in the middle, the play-by-play and
++  lineups on the right. Each column scrolls on its own if it has to; the page doesn't.
++  Confirm and Reject stay in view however long the play under review gets
++- 🏃 Runners on base shown on the spray chart with their names, and pointing at a play
++  in the log draws its runners' paths along the base paths (green scored, red put out)
++- ✋ Drag a dot on the spray chart to where the ball really went. The play keeps the
++  spot, its location in the log changes to match ("deep left-center gap"), and the PDF
++  uses it too. Double-click a moved dot to put it back
++- 📒 Scorecard view, like a paper scorebook: a box per batter per inning with the result
++  in scorebook notation (1B, 6-3, F8, ꓘ), the bases he went on to reach drawn in, how he
++  moved later (SB, WP), the out he made, and a filled diamond when he scored. Batting
++  around adds a column; runs and hits by inning at the bottom
++- 🚩 Challenges: flag any play with which team challenged and whether the call stood or
++  was overturned. An overturned call goes straight to scoring the play again; each
++  team's challenges are counted, and they show in the CSV and PDF
+ - 📋 Lineups for both teams: the batter due up and the pitcher are filled in on every play,
+   shorthand included, and a batter out of turn or missing from the lineup is flagged.
+   Pinch hitters and pitching changes keep each slot's history
+diff --git a/src/components/ChallengeDialog.tsx b/src/components/ChallengeDialog.tsx
+new file mode 100644
+index 0000000..899f306
+--- /dev/null
++++ b/src/components/ChallengeDialog.tsx
+@@ -0,0 +1,125 @@
++import { useState } from "react";
++import { Flag } from "lucide-react";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
++import type { Team } from "@/lib/boxScore";
++import type { Challenge, Play } from "@/types/game";
++
++interface ChallengeDialogProps {
++  index: number;
++  play: Play;
++  teamNames: Record<Team, string>;
++  // the team in the field, who usually challenges a call that went against them
++  fielding: Team;
++  disabled?: boolean;
++  onSave: (index: number, challenge: Challenge | null) => void;
++}
++
++// Records a manager's challenge of the call on a play. An overturned call
++// goes on to scoring the play again the way the review saw it.
++export function ChallengeDialog({ index, play, teamNames, fielding, disabled, onSave }: ChallengeDialogProps) {
++  const [open, setOpen] = useState(false);
++  const [team, setTeam] = useState<Team>(play.challenge?.team ?? fielding);
++  const [result, setResult] = useState<Challenge["result"]>(play.challenge?.result ?? "stands");
++  const [note, setNote] = useState(play.challenge?.note ?? "");
++
++  const reset = () => {
++    setTeam(play.challenge?.team ?? fielding);
++    setResult(play.challenge?.result ?? "stands");
++    setNote(play.challenge?.note ?? "");
++  };
++
++  const choice = (selected: boolean) => (selected ? "default" : "outline");
++
++  return (
++    <Dialog
++      open={open}
++      onOpenChange={(next) => {
++        if (next) reset();
++        setOpen(next);
++      }}
++    >
++      <DialogTrigger asChild>
++        <Button
++          size="icon"
++          variant="ghost"
++          className={`h-7 w-7 ${play.challenge ? "text-amber-600" : ""}`}
++          disabled={disabled}
++          title={play.challenge ? `Challenge on play #${index + 1}` : `Challenge play #${index + 1}`}
++          aria-label={play.challenge ? `Challenge on play #${index + 1}` : `Challenge play #${index + 1}`}
++        >
++          <Flag className="w-3.5 h-3.5" fill={play.challenge ? "currentColor" : "none"} />
++        </Button>
++      </DialogTrigger>
++      <DialogContent className="sm:max-w-md">
++        <DialogHeader>
++          <DialogTitle>Challenge on play #{index + 1}</DialogTitle>
++          <DialogDescription>"{play.description}"</DialogDescription>
++        </DialogHeader>
++
++        <div className="space-y-4 text-sm">
++          <fieldset className="space-y-2">
++            <legend className="font-medium">Who challenged?</legend>
++            <div className="grid grid-cols-2 gap-2">
++              {(["away", "home"] as Team[]).map((t) => (
++                <Button key={t} type="button" variant={choice(team === t)} onClick={() => setTeam(t)} aria-pressed={team === t} className="truncate">
++                  {teamNames[t]}
++                </Button>
++              ))}
++            </div>
++          </fieldset>
++
++          <fieldset className="space-y-2">
++            <legend className="font-medium">What did the review say?</legend>
++            <div className="grid grid-cols-2 gap-2">
++              <Button type="button" variant={choice(result === "stands")} onClick={() => setResult("stands")} aria-pressed={result === "stands"}>
++                Call stands
++              </Button>
++              <Button type="button" variant={choice(result === "overturned")} onClick={() => setResult("overturned")} aria-pressed={result === "overturned"}>
++                Overturned
++              </Button>
++            </div>
++            {result === "overturned" && (
++              <p className="text-xs text-muted-foreground">
++                After saving, say or type the play the way the review saw it. Everything after it is worked out again.
++              </p>
++            )}
++          </fieldset>
++
++          <label className="block space-y-1">
++            <span className="font-medium">Note (optional)</span>
++            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder='e.g. "tag beat the runner"' maxLength={120} />
++          </label>
++        </div>
++
++        <DialogFooter className="gap-2 sm:justify-between">
++          {play.challenge ? (
++            <Button
++              type="button"
++              variant="ghost"
++              className="text-destructive"
++              onClick={() => {
++                onSave(index, null);
++                setOpen(false);
++              }}
++            >
++              Remove challenge
++            </Button>
++          ) : (
++            <span />
++          )}
++          <Button
++            type="button"
++            onClick={() => {
++              onSave(index, { team, result, note: note.trim() || null });
++              setOpen(false);
++            }}
++          >
++            Save challenge
++          </Button>
++        </DialogFooter>
++      </DialogContent>
++    </Dialog>
++  );
++}
+diff --git a/src/components/ClarifyPanel.tsx b/src/components/ClarifyPanel.tsx
+index 1780e6c..f518a5b 100644
+--- a/src/components/ClarifyPanel.tsx
++++ b/src/components/ClarifyPanel.tsx
+@@ -24,7 +24,7 @@ export function ClarifyPanel({ question, remaining, answered, onPick, onText, on
+     <section
+       aria-label="A detail the play needs"
+       aria-live="polite"
+-      className="rounded-xl border-2 border-primary/40 bg-primary/5 p-4 space-y-3"
++      className="rounded-xl border-2 border-primary/40 bg-primary/5 p-3 space-y-2"
+     >
+       <div className="flex items-center justify-between gap-3">
+         <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary">
+@@ -47,7 +47,7 @@ export function ClarifyPanel({ question, remaining, answered, onPick, onText, on
+             key={option.id}
+             variant="outline"
+             onClick={() => onPick(option)}
+-            className={`h-auto min-h-10 justify-start whitespace-normal text-left py-2 ${option.likely ? "border-primary/60" : ""}`}
++            className={`h-auto min-h-9 justify-start whitespace-normal text-left py-2 ${option.likely ? "border-primary/60" : ""}`}
+           >
+             {i < 9 && (
+               <kbd className="mr-2 shrink-0 rounded border bg-muted px-1.5 text-[11px] font-mono text-muted-foreground">
+diff --git a/src/components/PlayCard.tsx b/src/components/PlayCard.tsx
+index 32955cf..776c870 100644
+--- a/src/components/PlayCard.tsx
++++ b/src/components/PlayCard.tsx
+@@ -41,9 +41,9 @@ const confidenceColors: Record<string, string> = {
+ export function PlayCard({ play, onConfirm, onReject, confirmDisabled = false }: PlayCardProps) {
+   return (
+     <Card className="border-2 animate-in fade-in slide-in-from-bottom-4 duration-500">
+-      <CardHeader className="pb-3">
+-        <div className="flex items-center justify-between">
+-          <h3 className="text-lg font-bold uppercase tracking-wide text-primary">
++      <CardHeader className="p-4 pb-2">
++        <div className="flex items-center justify-between gap-2">
++          <h3 className="text-base font-bold uppercase tracking-wide text-primary">
+             {play.action}
+           </h3>
+           <Badge className={confidenceColors[play.confidence]}>
+@@ -51,100 +51,64 @@ export function PlayCard({ play, onConfirm, onReject, confirmDisabled = false }:
+             {play.confidence} confidence
+           </Badge>
+         </div>
+-        {(play.inning || play.half) && (
+-          <p className="text-sm text-muted-foreground">
+-            {play.half && <span className="capitalize">{play.half}</span>}{" "}
+-            {play.inning && <span>Inning {play.inning}</span>}
+-          </p>
+-        )}
+       </CardHeader>
+ 
+-      <CardContent className="space-y-4">
+-        <p className="text-foreground">{play.description}</p>
++      <CardContent className="space-y-2.5 px-4 pb-2 text-sm">
++        <p className="text-foreground text-[0.95rem]">{play.description}</p>
+ 
+-        <div className="grid grid-cols-2 gap-3 text-sm">
++        <div className="flex flex-wrap gap-1.5 text-xs">
+           {play.batter && (
+-            <div className="bg-muted rounded-md p-2">
+-              <span className="text-muted-foreground text-xs uppercase tracking-wider">Batter</span>
+-              <p className="font-semibold">{play.batter}</p>
++            <div className="bg-muted rounded-md px-2.5 py-1">
++              <span className="text-muted-foreground">Batter:</span> <span className="font-semibold">{play.batter}</span>
+             </div>
+           )}
+           {play.pitcher && (
+-            <div className="bg-muted rounded-md p-2">
+-              <span className="text-muted-foreground text-xs uppercase tracking-wider">Pitcher</span>
+-              <p className="font-semibold">{play.pitcher}</p>
++            <div className="bg-muted rounded-md px-2.5 py-1">
++              <span className="text-muted-foreground">Pitcher:</span> <span className="font-semibold">{play.pitcher}</span>
+             </div>
+           )}
+-        </div>
+-
+-        <div className="flex flex-wrap gap-3 text-sm">
+-          <div className="bg-muted rounded-md px-3 py-1.5">
++          <div className="bg-muted rounded-md px-2.5 py-1">
+             <span className="text-muted-foreground">RBI:</span>{" "}
+             <span className="font-bold">{play.rbi}</span>
+           </div>
+-          <div className="bg-muted rounded-md px-3 py-1.5">
++          <div className="bg-muted rounded-md px-2.5 py-1">
+             <span className="text-muted-foreground">Outs:</span>{" "}
+             <span className="font-bold">{play.outs_recorded}</span>
+           </div>
+           {play.fielders_involved.length > 0 && (
+-            <div className="bg-muted rounded-md px-3 py-1.5">
++            <div className="bg-muted rounded-md px-2.5 py-1">
+               <span className="text-muted-foreground">Fielders:</span>{" "}
+               <span className="font-bold">{play.fielders_involved.join(" → ")}</span>
+             </div>
+           )}
+         </div>
+ 
+-        {/* Hit Details */}
+-        {(play.hit_type || play.hit_location || play.hit_hardness) && (
+-          <div>
+-            <span className="text-xs uppercase tracking-wider text-muted-foreground">Hit Details</span>
+-            <div className="mt-1 flex flex-wrap gap-2">
+-              {play.hit_type && (
+-                <span className="bg-muted rounded-md px-3 py-1.5 text-sm font-semibold capitalize">{play.hit_type}</span>
+-              )}
+-              {play.hit_location && (
+-                <span className="bg-muted rounded-md px-3 py-1.5 text-sm">
+-                  <span className="text-muted-foreground">to </span>{play.hit_location}
+-                </span>
+-              )}
+-              {play.hit_hardness && (
+-                <Badge variant="secondary" className="capitalize">{play.hit_hardness} contact</Badge>
+-              )}
+-              {play.field_zone && (
+-                <span className="bg-muted rounded-md px-3 py-1.5 text-sm">
+-                  <span className="text-muted-foreground">Zone</span> {play.field_zone}
+-                </span>
+-              )}
+-            </div>
++        {/* where the ball went and the pitch, as one row of chips */}
++        {(play.hit_type || play.hit_location || play.hit_hardness || play.pitch_type || play.count) && (
++          <div className="flex flex-wrap gap-1.5 text-xs">
++            {play.hit_type && <span className="bg-muted rounded-md px-2 py-1 font-semibold capitalize">{play.hit_type}</span>}
++            {play.hit_location && (
++              <span className="bg-muted rounded-md px-2 py-1">
++                <span className="text-muted-foreground">to </span>
++                {play.hit_location}
++              </span>
++            )}
++            {play.hit_hardness && <span className="bg-muted rounded-md px-2 py-1 capitalize">{play.hit_hardness} contact</span>}
++            {play.pitch_type && <span className="bg-muted rounded-md px-2 py-1 capitalize">{play.pitch_type}</span>}
++            {play.pitch_location && <span className="bg-muted rounded-md px-2 py-1 capitalize">{play.pitch_location}</span>}
++            {play.count && (
++              <span className="bg-muted rounded-md px-2 py-1">
++                <span className="text-muted-foreground">Count</span> {play.count}
++              </span>
++            )}
+           </div>
+         )}
+-
+-        {/* Pitch Info */}
+-        {(play.pitch_type || play.pitch_location || play.count) && (
+-          <div>
+-            <span className="text-xs uppercase tracking-wider text-muted-foreground">Pitch Info</span>
+-            <div className="mt-1 flex flex-wrap gap-2">
+-              {play.pitch_type && (
+-                <span className="bg-muted rounded-md px-3 py-1.5 text-sm font-semibold capitalize">{play.pitch_type}</span>
+-              )}
+-              {play.pitch_location && (
+-                <span className="bg-muted rounded-md px-3 py-1.5 text-sm capitalize">{play.pitch_location}</span>
+-              )}
+-              {play.count && (
+-                <span className="bg-muted rounded-md px-3 py-1.5 text-sm">
+-                  <span className="text-muted-foreground">Count:</span> {play.count}
+-                </span>
+-              )}
+-            </div>
+-          </div>
+-        )}
+-
+         {play.runners.length > 0 && (
+           <div>
+             <span className="text-xs uppercase tracking-wider text-muted-foreground">Runners</span>
+-            <div className="mt-1 space-y-1">
++            <div className="mt-1 flex flex-wrap gap-1.5">
+               {play.runners.map((r, i) => (
+-                <div key={i} className="flex items-center gap-2 text-sm bg-muted rounded-md px-3 py-1.5">
++                <div key={i} className="flex items-center gap-1.5 text-sm bg-muted rounded-md px-2.5 py-1">
+                   {r.runner && <span className="font-semibold">{r.runner}</span>}
+                   <span>{r.from}</span>
+                   <ChevronRight className="w-3 h-3 text-muted-foreground" />
+@@ -156,7 +120,7 @@ export function PlayCard({ play, onConfirm, onReject, confirmDisabled = false }:
+         )}
+       </CardContent>
+ 
+-      <CardFooter className="gap-3 pt-4">
++      <CardFooter className="gap-3 px-4 pb-3 pt-2 sticky bottom-0 z-10 bg-card rounded-b-xl border-t lg:shadow-[0_-4px_8px_-6px_rgba(0,0,0,0.15)]">
+         <Button
+           onClick={onConfirm}
+           disabled={confirmDisabled}
+diff --git a/src/components/Scoreboard.tsx b/src/components/Scoreboard.tsx
+index 79c9320..9e7a0fc 100644
+--- a/src/components/Scoreboard.tsx
++++ b/src/components/Scoreboard.tsx
+@@ -14,7 +14,7 @@ interface ScoreboardProps {
+ const Dots = ({ n, of, color, label }: { n: number; of: number; color: string; label: string }) => (
+   <div className="flex gap-1 justify-center" aria-label={`${n} ${label}`}>
+     {Array.from({ length: of }, (_, i) => (
+-      <div key={i} className={`w-3.5 h-3.5 rounded-full border-2 ${i < n ? color : "bg-transparent border-muted-foreground/40"}`} />
++      <div key={i} className={`w-3 h-3 rounded-full border-2 ${i < n ? color : "bg-transparent border-muted-foreground/40"}`} />
+     ))}
+   </div>
+ );
+@@ -27,24 +27,25 @@ export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" },
+   ];
+ 
+   return (
+-    <div className="bg-card border rounded-xl p-4">
+-      <div className="flex items-center justify-between gap-4">
++    <div className="bg-card border rounded-xl px-3 py-2.5">
++      {/* five readings in one row, narrow enough for the scoring column */}
++      <div className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-x-3">
+         {/* Inning */}
+         <div className="text-center">
+-          <span className="text-xs uppercase tracking-wider text-muted-foreground block">Inning</span>
++          <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">Inning</span>
+           {state.final ? (
+-            <span className="text-2xl font-bold text-foreground">
++            <span className="text-xl font-bold text-foreground whitespace-nowrap">
+               Final{state.inning !== 9 ? <span className="text-base font-semibold">/{state.inning}</span> : null}
+             </span>
+           ) : (
+-            <span className="text-2xl font-bold text-foreground">
++            <span className="text-xl font-bold text-foreground whitespace-nowrap">
+               {state.half === "top" ? "▲" : "▼"} {state.inning}
+             </span>
+           )}
+         </div>
+ 
+         {/* Diamond */}
+-        <svg viewBox="0 0 80 56" className="w-20 h-14">
++        <svg viewBox="0 0 80 56" className="w-14 h-10">
+           {/* Base paths */}
+           <polygon
+             points="40,48 18,34 40,12 62,34"
+@@ -82,11 +83,11 @@ export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" },
+ 
+         {/* Score */}
+         <div className="text-center">
+-          <span className="text-xs uppercase tracking-wider text-muted-foreground block">Score</span>
+-          <span className="text-2xl font-bold text-foreground tabular-nums">
++          <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">Score</span>
++          <span className="text-xl font-bold text-foreground whitespace-nowrap tabular-nums">
+             {state.score.away} – {state.score.home}
+           </span>
+-          <span className="block text-xs text-muted-foreground max-w-[12rem] truncate">
++          <span className="block text-[10px] text-muted-foreground truncate">
+             {teamNames.away} – {teamNames.home}
+           </span>
+         </div>
+@@ -94,7 +95,7 @@ export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" },
+         {/* Count: three balls and two strikes are the most a batter can stand on */}
+         {!state.final && (
+           <div className="text-center">
+-            <span className="text-xs uppercase tracking-wider text-muted-foreground block">
++            <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
+               Count <span className="tabular-nums font-semibold text-foreground">{count.balls}-{count.strikes}</span>
+             </span>
+             <div className="mt-1 space-y-1">
+@@ -106,12 +107,12 @@ export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" },
+ 
+         {/* Outs */}
+         <div className="text-center">
+-          <span className="text-xs uppercase tracking-wider text-muted-foreground block">Outs</span>
++          <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">Outs</span>
+           <div className="flex gap-1 mt-1 justify-center">
+             {[0, 1, 2].map((i) => (
+               <div
+                 key={i}
+-                className={`w-4 h-4 rounded-full border-2 ${
++                className={`w-3.5 h-3.5 rounded-full border-2 ${
+                   i < state.outs
+                     ? "bg-destructive border-destructive"
+                     : "bg-transparent border-muted-foreground/40"
+@@ -123,7 +124,7 @@ export function Scoreboard({ state, teamNames = { away: "Away", home: "Home" },
+       </div>
+ 
+       {(atBat || pitcher) && (
+-        <div className="mt-3 pt-3 border-t flex flex-wrap justify-center gap-x-6 gap-y-1 text-sm">
++        <div className="mt-2 pt-2 border-t flex flex-wrap justify-center gap-x-4 gap-y-0.5 text-xs">
+           {atBat && (
+             <span>
+               <span className="text-muted-foreground">At bat </span>
+diff --git a/src/components/Scorecard.tsx b/src/components/Scorecard.tsx
+new file mode 100644
+index 0000000..29232a2
+--- /dev/null
++++ b/src/components/Scorecard.tsx
+@@ -0,0 +1,138 @@
++import { useMemo } from "react";
++import type { GameState } from "@/types/game";
++import { lineScore, type LoggedPlay, type Team } from "@/lib/boxScore";
++import { cellAt, isNow, scorecard, type ScorecardCell } from "@/lib/scorecard";
++
++interface ScorecardProps {
++  log: LoggedPlay[];
++  state: GameState;
++  team: Team;
++  innings?: number;
++  // the play-by-play entry pointed at, lit here too
++  highlight?: number | null;
++  onHighlight?: (index: number | null) => void;
++  // the spot due up, marked on its row
++  dueUp?: number | null;
++}
++
++// one scorebook box: a diamond with the bases the batter reached drawn in,
++// filled when he scored, the result in the middle, the out he made in a
++// circle, and how he moved later along the top
++function Box({ cell, lit }: { cell: ScorecardCell; lit: boolean }) {
++  const pts = { home: [24, 40], first: [40, 24], second: [24, 8], third: [8, 24] } as const;
++  const path = [pts.home, pts.first, pts.second, pts.third, pts.home].slice(0, Math.min(cell.reached, 4) + 1);
++  const ink = cell.scored ? "#15803d" : "#1e293b";
++  return (
++    <svg viewBox="0 0 48 48" className="w-full h-full" aria-hidden="true">
++      {lit && <rect x="1" y="1" width="46" height="46" rx="4" fill="#fde68a" opacity="0.6" />}
++      <polygon points="24,40 40,24 24,8 8,24" fill={cell.scored ? "#bbf7d0" : "none"} stroke="#cbd5e1" strokeWidth="1" />
++      {path.length > 1 && <polyline points={path.map((p) => p.join(",")).join(" ")} fill="none" stroke={ink} strokeWidth="2.6" strokeLinejoin="round" strokeLinecap="round" />}
++      <text x="24" y="27.5" textAnchor="middle" fontSize={cell.notation.length > 5 ? 7 : 9.5} fontWeight="700" fill="#0f172a">
++        {cell.notation}
++      </text>
++      {cell.out != null && (
++        <g>
++          <circle cx="7.5" cy="7.5" r="5.5" fill="#fee2e2" stroke="#dc2626" strokeWidth="1" />
++          <text x="7.5" y="10.5" textAnchor="middle" fontSize="8" fontWeight="700" fill="#b91c1c">
++            {cell.out}
++          </text>
++        </g>
++      )}
++      {cell.notes.length > 0 && (
++        <text x="46" y="8" textAnchor="end" fontSize="6" fill="#475569">
++          {cell.notes.join(" ").slice(0, 10)}
++        </text>
++      )}
++      {cell.rbi > 0 && (
++        <text x="2" y="46" fontSize="6" fill="#15803d" fontWeight="700">
++          {cell.rbi} RBI
++        </text>
++      )}
++      {cell.pitches > 0 && (
++        <text x="46" y="46" textAnchor="end" fontSize="6" fill="#64748b">
++          {cell.count ? `${cell.count} · ` : ""}
++          {cell.pitches}p
++        </text>
++      )}
++    </svg>
++  );
++}
++
++export function Scorecard({ log, state, team, innings = 9, highlight = null, onHighlight, dueUp = null }: ScorecardProps) {
++  const card = useMemo(() => scorecard(log, team, innings), [log, team, innings]);
++  const line = useMemo(() => lineScore(log, state, innings), [log, state, innings]);
++  const hitsByInning = useMemo(() => {
++    const hits: Record<number, number> = {};
++    for (const c of card.cells) if (["1B", "2B", "3B", "HR"].includes(c.notation)) hits[c.inning] = (hits[c.inning] ?? 0) + 1;
++    return hits;
++  }, [card]);
++
++  return (
++    <div className="overflow-auto">
++      <table className="border-collapse text-xs" aria-label={`Scorecard`}>
++        <thead className="sticky top-0 z-10 bg-card">
++          <tr>
++            <th className="sticky left-0 z-20 bg-card text-left font-medium text-muted-foreground px-2 py-1 min-w-[7.5rem]">Batter</th>
++            {card.columns.map((col) => (
++              <th
++                key={`${col.inning}-${col.around}`}
++                scope="col"
++                className={`font-semibold px-0.5 py-1 w-14 ${isNow(state, team, col.inning) && col.around === 0 ? "text-accent" : "text-muted-foreground"}`}
++              >
++                {col.inning}
++                {col.around > 0 && <span className="text-[9px] font-normal">·{col.around + 1}</span>}
++              </th>
++            ))}
++          </tr>
++        </thead>
++        <tbody>
++          {card.rows.map((row) => (
++            <tr key={row.slot} className={dueUp === row.slot && !state.final ? "bg-accent/10" : ""}>
++              <th scope="row" className="sticky left-0 z-10 bg-card text-left font-normal px-2 py-0.5 border-t align-middle">
++                <span className="text-muted-foreground tabular-nums mr-1">{row.slot + 1}</span>
++                <span className="font-semibold">{row.names[row.names.length - 1] ?? "—"}</span>
++                {row.names.length > 1 && (
++                  <span className="block text-[10px] text-muted-foreground truncate max-w-[7rem]">for {row.names.slice(0, -1).join(", ")}</span>
++                )}
++              </th>
++              {card.columns.map((col) => {
++                const cell = cellAt(card, row.slot, col);
++                return (
++                  <td
++                    key={`${col.inning}-${col.around}`}
++                    className={`border border-border p-0 w-14 h-14 ${isNow(state, team, col.inning) && col.around === 0 ? "bg-accent/5" : ""}`}
++                    onMouseEnter={() => cell && onHighlight?.(cell.index)}
++                    onMouseLeave={() => cell && onHighlight?.(null)}
++                    title={cell ? `#${cell.index + 1} ${cell.batter ?? "Unnamed batter"}: ${cell.notation}${cell.notes.length ? `, then ${cell.notes.join(", ")}` : ""}${cell.scored ? ", scored" : ""}` : undefined}
++                  >
++                    {cell && <Box cell={cell} lit={cell.index === highlight} />}
++                  </td>
++                );
++              })}
++            </tr>
++          ))}
++        </tbody>
++        <tfoot>
++          {(["R", "H"] as const).map((stat) => (
++            <tr key={stat} className="border-t-2">
++              <th scope="row" className="sticky left-0 bg-card text-left px-2 py-0.5 font-semibold text-muted-foreground">
++                {stat === "R" ? "Runs" : "Hits"}
++              </th>
++              {card.columns.map((col) => (
++                <td key={`${col.inning}-${col.around}`} className="text-center tabular-nums py-0.5">
++                  {col.around === 0
++                    ? stat === "R"
++                      ? line[team].runsByInning[col.inning - 1] ?? ""
++                      : line[team].runsByInning[col.inning - 1] == null
++                        ? ""
++                        : hitsByInning[col.inning] ?? 0
++                    : ""}
++                </td>
++              ))}
++            </tr>
++          ))}
++        </tfoot>
++      </table>
++    </div>
++  );
++}
+diff --git a/src/components/SprayChart.tsx b/src/components/SprayChart.tsx
+index e52e883..2aab169 100644
+--- a/src/components/SprayChart.tsx
++++ b/src/components/SprayChart.tsx
+@@ -1,7 +1,7 @@
+-import { useEffect, useState } from "react";
++import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+-import type { Play } from "@/types/game";
+-import { BASES, FIELD, LEGEND, isBallInPlay, isHit, markerColor, sprayPoint, toXY } from "@/lib/sprayGeometry";
++import type { GameState, Play } from "@/types/game";
++import { BASES, FIELD, LEGEND, basePoint, isBallInPlay, isHit, markerColor, runnerPath, sprayPoint, toXY } from "@/lib/sprayGeometry";
+ import { inningLabel, teamOf, type Team } from "@/lib/boxScore";
+ 
+ interface SprayChartProps {
+@@ -11,10 +11,30 @@ interface SprayChartProps {
+   // the team at bat: the chart shows its balls in play, and switches when
+   // the side changes
+   batting: Team;
+-  // the play-by-play entry being pointed at, by its place in plays
++  // the play-by-play entry being pointed at, by its place in plays: its dot
++  // is ringed and its runners' paths are drawn
+   highlight?: number | null;
++  // who is on base now, drawn on the diamond
++  runners?: GameState["runners"];
++  // a dot dragged to a new spot, or null to put it back where the words say
++  onMove?: (index: number, point: { x: number; y: number } | null) => void;
++  className?: string;
++  // inside another card: no frame of its own, and no title
++  bare?: boolean;
+ }
+ 
++// last name only, so it fits beside a base
++const short = (name: string) => {
++  const parts = name.trim().split(/\s+/);
++  return parts.length > 1 ? parts[parts.length - 1] : parts[0];
++};
++
++const RUNNER_SPOTS = [
++  { key: "first" as const, dx: 9, anchor: "start" as const },
++  { key: "second" as const, dx: 0, dy: -10, anchor: "middle" as const },
++  { key: "third" as const, dx: -9, anchor: "end" as const },
++];
++
+ type Filter = "all" | Team;
+ 
+ const { home, fence, dirt } = FIELD;
+@@ -24,8 +44,11 @@ const leftDirt = toXY(-45, dirt);
+ const rightDirt = toXY(45, dirt);
+ const mound = toXY(0, 43);
+ 
+-export function SprayChart({ plays, teamNames, batting, highlight = null }: SprayChartProps) {
++export function SprayChart({ plays, teamNames, batting, highlight = null, runners, onMove, className = "", bare = false }: SprayChartProps) {
+   const [filter, setFilter] = useState<Filter>(batting);
++  // the dot being dragged and where it is now
++  const [drag, setDrag] = useState<{ index: number; x: number; y: number; moved: boolean } | null>(null);
++  const svgRef = useRef<SVGSVGElement>(null);
+   // follow the side at bat; the scorer can still pick another view until the
+   // next change of sides
+   useEffect(() => setFilter(batting), [batting]);
+@@ -38,6 +61,31 @@ export function SprayChart({ plays, teamNames, batting, highlight = null }: Spra
+     .map(({ play, index }, i) => ({ play, index, point: sprayPoint(play, i) }));
+   const shown = inPlay.filter(({ play }) => filter === "all" || teamOf(play) === filter);
+   const hits = shown.filter(({ play }) => isHit(play)).length;
++  const lit = highlight != null ? plays[highlight] ?? null : null;
++
++  // screen position to the chart's own units
++  const toChart = (e: ReactPointerEvent) => {
++    const svg = svgRef.current;
++    const ctm = svg?.getScreenCTM();
++    if (!svg || !ctm) return null;
++    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
++    return { x: Math.max(4, Math.min(FIELD.width - 4, p.x)), y: Math.max(4, Math.min(FIELD.height - 4, p.y)) };
++  };
++  const startDrag = (e: ReactPointerEvent, index: number, x: number, y: number) => {
++    if (!onMove || e.button !== 0) return;
++    e.preventDefault();
++    (e.target as Element).setPointerCapture?.(e.pointerId);
++    setDrag({ index, x, y, moved: false });
++  };
++  const moveDrag = (e: ReactPointerEvent) => {
++    if (!drag) return;
++    const p = toChart(e);
++    if (p) setDrag({ ...drag, ...p, moved: drag.moved || Math.hypot(p.x - drag.x, p.y - drag.y) > 1.5 });
++  };
++  const endDrag = () => {
++    if (drag?.moved && onMove) onMove(drag.index, { x: Math.round(drag.x * 10) / 10, y: Math.round(drag.y * 10) / 10 });
++    setDrag(null);
++  };
+ 
+   const filters: { key: Filter; label: string }[] = [
+     { key: "all", label: "All" },
+@@ -46,9 +94,9 @@ export function SprayChart({ plays, teamNames, batting, highlight = null }: Spra
+   ];
+ 
+   return (
+-    <div className="bg-card border rounded-xl p-4">
+-      <div className="flex items-center justify-between gap-3 mb-3">
+-        <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Spray Chart</h2>
++    <div className={bare ? "" : "bg-card border rounded-xl p-4"}>
++      <div className={`flex items-center gap-3 mb-2 ${bare ? "justify-end" : "justify-between"}`}>
++        {!bare && <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Spray Chart</h2>}
+         <div className="flex rounded-md border overflow-hidden text-xs" role="group" aria-label="Show batters from">
+           {filters.map((f) => (
+             <button
+@@ -66,7 +114,16 @@ export function SprayChart({ plays, teamNames, batting, highlight = null }: Spra
+       </div>
+ 
+       <TooltipProvider delayDuration={0}>
+-        <svg viewBox={`0 0 ${FIELD.width} ${FIELD.height}`} className="w-full max-w-md mx-auto" role="img" aria-label="Spray chart">
++        <svg
++          ref={svgRef}
++          viewBox={`0 0 ${FIELD.width} ${FIELD.height}`}
++          className={`w-full mx-auto touch-none select-none ${className || "max-w-md"}`}
++          role="img"
++          aria-label="Spray chart"
++          onPointerMove={moveDrag}
++          onPointerUp={endDrag}
++          onPointerCancel={() => setDrag(null)}
++        >
+           {/* Fair territory */}
+           <path
+             d={`M${home.x},${home.y} L${leftPole.x},${leftPole.y} A${fence},${fence} 0 0,1 ${rightPole.x},${rightPole.y} Z`}
+@@ -101,21 +158,65 @@ export function SprayChart({ plays, teamNames, batting, highlight = null }: Spra
+           ))}
+           <rect x={home.x - 4} y={home.y - 4} width="8" height="8" fill="#ffffff" stroke="#6b7280" transform={`rotate(45 ${home.x} ${home.y})`} />
+ 
++          {/* the pointed-at play's runners, along the base paths */}
++          {lit?.runners.map((r, i) => {
++            const path = runnerPath(r.from, r.to);
++            if (path.length < 2) return null;
++            const end = path[path.length - 1];
++            const out = r.to === "out";
++            const color = out ? "#dc2626" : r.to === "home" ? "#16a34a" : "#1d4ed8";
++            return (
++              <g key={`run-${i}`} aria-hidden="true">
++                <polyline points={path.map((p) => `${p.x},${p.y}`).join(" ")} fill="none" stroke={color} strokeWidth="2.5" strokeLinejoin="round" strokeDasharray={out ? "4 3" : undefined} opacity="0.85" />
++                {out ? (
++                  <text x={end.x} y={end.y + 4} textAnchor="middle" fontSize="12" fontWeight="700" fill={color}>✕</text>
++                ) : (
++                  <circle cx={end.x} cy={end.y} r="3.5" fill={color} />
++                )}
++              </g>
++            );
++          })}
++
++          {/* who is on base now */}
++          {runners &&
++            RUNNER_SPOTS.map(({ key, dx, dy = 0, anchor }) => {
++              const name = runners[key];
++              if (!name) return null;
++              const b = basePoint(key);
++              return (
++                <g key={key} aria-label={`${name} on ${key}`}>
++                  <circle cx={b.x} cy={b.y} r="5.5" fill="#f59e0b" stroke="#ffffff" strokeWidth="1.5" />
++                  {name.toLowerCase() !== "runner" && (
++                    <text x={b.x + dx} y={b.y + dy + (key === "second" ? 0 : 3)} textAnchor={anchor} fontSize="8.5" fontWeight="600" fill="#111827" stroke="#ffffff" strokeWidth="2.5" paintOrder="stroke">
++                      {short(name)}
++                    </text>
++                  )}
++                </g>
++              );
++            })}
++
+           {/* Batted balls: filled for hits, hollow for outs */}
+           {/* the pointed-at play last, so it draws on top */}
+-          {[...shown].sort((a, b) => Number(a.index === highlight) - Number(b.index === highlight)).map(({ play, index, point: { x, y } }) => {
++          {[...shown].sort((a, b) => Number(a.index === highlight) - Number(b.index === highlight)).map(({ play, index, point }) => {
+             const color = markerColor(play);
+             const hit = isHit(play);
+-            const lit = index === highlight;
++            const on = index === highlight || drag?.index === index;
++            const { x, y } = drag?.index === index ? drag : point;
+             return (
+               <Tooltip key={index}>
+                 <TooltipTrigger asChild>
+-                  <g className="cursor-pointer">
+-                    {lit && <circle cx={x} cy={y} r="10" fill="none" stroke={color} strokeWidth="1.5" opacity="0.6" />}
++                  <g
++                    className={onMove ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}
++                    onPointerDown={(e) => startDrag(e, index, x, y)}
++                    onDoubleClick={() => play.spray && onMove?.(index, null)}
++                  >
++                    {on && <circle cx={x} cy={y} r="10" fill="none" stroke={color} strokeWidth="1.5" opacity="0.6" />}
++                    {/* a bigger, invisible target, so a finger can grab it */}
++                    <circle cx={x} cy={y} r="11" fill="transparent" />
+                     <circle
+                       cx={x}
+                       cy={y}
+-                      r={lit ? 6.5 : 5}
++                      r={on ? 6.5 : 5}
+                       fill={hit ? color : "#ffffff"}
+                       stroke={color}
+                       strokeWidth={hit ? 1 : 2}
+@@ -136,6 +237,11 @@ export function SprayChart({ plays, teamNames, batting, highlight = null }: Spra
+                   <p className="text-muted-foreground capitalize">
+                     {[play.action, play.hit_type, play.hit_location && `to ${play.hit_location}`].filter(Boolean).join(" · ")}
+                   </p>
++                  {onMove && (
++                    <p className="text-muted-foreground">
++                      {play.spray ? "Moved by hand. Double-click to put it back." : "Drag to move it where the ball went."}
++                    </p>
++                  )}
+                 </TooltipContent>
+               </Tooltip>
+             );
+@@ -146,7 +252,7 @@ export function SprayChart({ plays, teamNames, batting, highlight = null }: Spra
+       <p className="text-center text-xs text-muted-foreground mt-1">
+         {shown.length === 0
+           ? "Balls in play show up here once confirmed."
+-          : `${shown.length} ball${shown.length === 1 ? "" : "s"} in play · ${hits} hit${hits === 1 ? "" : "s"}`}
++          : `${shown.length} ball${shown.length === 1 ? "" : "s"} in play · ${hits} hit${hits === 1 ? "" : "s"}${onMove ? " · drag a dot to move it" : ""}`}
+       </p>
+ 
+       {/* Legend */}
+@@ -161,6 +267,12 @@ export function SprayChart({ plays, teamNames, batting, highlight = null }: Spra
+           <span className="w-3 h-3 rounded-full inline-block border-2 border-muted-foreground bg-white" />
+           Out (hollow)
+         </div>
++        {runners && (
++          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
++            <span className="w-3 h-3 rounded-full inline-block bg-amber-500" />
++            On base
++          </div>
++        )}
+       </div>
+     </div>
+   );
+diff --git a/src/components/VoiceRecorder.tsx b/src/components/VoiceRecorder.tsx
+index cbe289c..bd1e752 100644
+--- a/src/components/VoiceRecorder.tsx
++++ b/src/components/VoiceRecorder.tsx
+@@ -39,9 +39,10 @@ export function VoiceRecorder({ onTranscriptReady, isProcessing }: VoiceRecorder
+   };
+ 
+   return (
+-    <div className="flex flex-col items-center gap-6">
++    <div className="space-y-2">
++      <div className="flex items-center gap-4">
+       {/* Record button */}
+-      <div className="relative">
++      <div className="relative shrink-0">
+         {isRecording && (
+           <div className="absolute inset-0 rounded-full bg-accent/30 animate-pulse-ring" />
+         )}
+@@ -49,7 +50,8 @@ export function VoiceRecorder({ onTranscriptReady, isProcessing }: VoiceRecorder
+           size="lg"
+           onClick={isRecording ? finish : startRecording}
+           disabled={isProcessing}
+-          className={`w-24 h-24 rounded-full transition-all duration-300 ${
++          aria-label={isRecording ? "Stop recording" : "Record a play"}
++          className={`w-16 h-16 rounded-full transition-all duration-300 ${
+             isRecording
+               ? "bg-accent hover:bg-accent/90 text-accent-foreground scale-110"
+               : "bg-primary hover:bg-primary/90 text-primary-foreground"
+@@ -65,7 +67,8 @@ export function VoiceRecorder({ onTranscriptReady, isProcessing }: VoiceRecorder
+         </Button>
+       </div>
+ 
+-      <p className="text-sm text-muted-foreground">
++      <div className="space-y-1.5 min-w-0">
++      <p className="text-sm font-medium text-foreground">
+         {isProcessing
+           ? "Parsing play..."
+           : isRecording
+@@ -79,10 +82,12 @@ export function VoiceRecorder({ onTranscriptReady, isProcessing }: VoiceRecorder
+         <Switch checked={autoSend} onCheckedChange={toggleAutoSend} disabled={isRecording} />
+         Send automatically when I stop talking
+       </label>
++      </div>
++      </div>
+ 
+       {/* Live transcript */}
+       {transcript && (
+-        <div className="w-full max-w-md bg-muted rounded-lg p-4 text-sm">
++        <div className="w-full bg-muted rounded-lg px-3 py-2 text-sm">
+           <span className="text-xs uppercase tracking-wider text-muted-foreground block mb-1">
+             Transcript
+           </span>
+diff --git a/src/lib/challenges.test.ts b/src/lib/challenges.test.ts
+new file mode 100644
+index 0000000..f235db8
+--- /dev/null
++++ b/src/lib/challenges.test.ts
+@@ -0,0 +1,18 @@
++import { describe, expect, it } from "vitest";
++import { challengeCounts, challengeLabel } from "./challenges";
++import type { Play } from "@/types/game";
++
++const play = (challenge: Play["challenge"]): Play => ({ action: "single", description: "", runners: [], rbi: 0, outs_recorded: 0, fielders_involved: [], confidence: "high", challenge });
++const teams = { away: "York Revolution", home: "Long Island Ducks" };
++
++describe("challenges", () => {
++  it("reads as the team, the outcome and the note", () => {
++    expect(challengeLabel({ team: "home", result: "overturned", note: "tag beat him" }, teams)).toBe("Long Island Ducks challenge: overturned (tag beat him)");
++    expect(challengeLabel({ team: "away", result: "stands" }, teams)).toBe("York Revolution challenge: call stands");
++  });
++
++  it("counts each team's challenges and how many won", () => {
++    const plays = [play({ team: "home", result: "overturned" }), play({ team: "home", result: "stands" }), play(null), play({ team: "away", result: "stands" })];
++    expect(challengeCounts(plays)).toEqual({ away: { used: 1, overturned: 0 }, home: { used: 2, overturned: 1 } });
++  });
++});
+diff --git a/src/lib/challenges.ts b/src/lib/challenges.ts
+new file mode 100644
+index 0000000..8ad841d
+--- /dev/null
++++ b/src/lib/challenges.ts
+@@ -0,0 +1,18 @@
++import type { Challenge, Play } from "@/types/game";
++import type { Team } from "@/lib/boxScore";
++
++// "Long Island Ducks challenge: overturned (tag beat the runner)"
++export function challengeLabel(challenge: Challenge, teamNames: Record<Team, string>): string {
++  const outcome = challenge.result === "overturned" ? "overturned" : "call stands";
++  return `${teamNames[challenge.team]} challenge: ${outcome}${challenge.note ? ` (${challenge.note})` : ""}`;
++}
++
++export function challengeCounts(plays: Play[]): Record<Team, { used: number; overturned: number }> {
++  const counts = { away: { used: 0, overturned: 0 }, home: { used: 0, overturned: 0 } };
++  for (const p of plays) {
++    if (!p.challenge) continue;
++    counts[p.challenge.team].used++;
++    if (p.challenge.result === "overturned") counts[p.challenge.team].overturned++;
++  }
++  return counts;
++}
+diff --git a/src/lib/checkPlay.ts b/src/lib/checkPlay.ts
+index ef6e9a1..33ce29c 100644
+--- a/src/lib/checkPlay.ts
++++ b/src/lib/checkPlay.ts
+@@ -1,4 +1,4 @@
+-import type { GameState, Play } from "@/types/game";
++import { withForcedRunners, type GameState, type Play } from "@/types/game";
+ 
+ // Checks a parsed play against the bases as they stand, whichever parser it
+ // came from. A model will happily score "Ohtani steals home" with nobody on
+@@ -14,8 +14,11 @@ export interface CheckedPlay {
+   warnings: string[];
+ }
+ 
+-export function checkPlay(play: Play, state: GameState): CheckedPlay {
++export function checkPlay(parsed: Play, state: GameState): CheckedPlay {
+   const warnings: string[] = [];
++  // runners pushed along by the batter or a runner behind them, when the
++  // play left them standing where someone else now is
++  const play = withForcedRunners(parsed, state);
+ 
+   const runners = play.runners.map((r) => {
+     const key = BASE_KEY[r.from as keyof typeof BASE_KEY];
+diff --git a/src/lib/exportCsv.ts b/src/lib/exportCsv.ts
+index 643c895..824780e 100644
+--- a/src/lib/exportCsv.ts
++++ b/src/lib/exportCsv.ts
+@@ -1,6 +1,7 @@
+ import { battingLines, battingTeam, type LoggedPlay, type Team } from "@/lib/boxScore";
+ import { inningsPitched, pitchingLines } from "@/lib/pitching";
+ import { sequence } from "@/lib/pitches";
++import { challengeLabel } from "@/lib/challenges";
+ 
+ // Game exports as spreadsheets: one row per play, one per batter, one per pitcher.
+ 
+@@ -32,7 +33,7 @@ export function playByPlayCsv(log: LoggedPlay[], info: GameInfo): string {
+   const header = [
+     "#", "Inning", "Half", "Batting", "Batter", "Pitcher", "Play", "Description", "Runners",
+     "RBI", "Outs on play", "Runs", "Outs after", `${info.teamNames.away} score`, `${info.teamNames.home} score`,
+-    "Fielders", "Hit type", "Hit location", "Contact", "Pitch", "Pitch location", "Count", "Pitches", "Confidence",
++    "Fielders", "Hit type", "Hit location", "Contact", "Pitch", "Pitch location", "Count", "Pitches", "Challenge", "Confidence",
+   ];
+   const rows = log.map(({ play, before, after }, i) => {
+     const team = battingTeam(before.half);
+@@ -61,6 +62,7 @@ export function playByPlayCsv(log: LoggedPlay[], info: GameInfo): string {
+       play.pitch_location,
+       play.count,
+       sequence(play.pitches),
++      play.challenge ? challengeLabel(play.challenge, info.teamNames) : "",
+       play.confidence,
+     ];
+   });
+diff --git a/src/lib/exportPdf.ts b/src/lib/exportPdf.ts
+index 21e4f8c..d546cb2 100644
+--- a/src/lib/exportPdf.ts
++++ b/src/lib/exportPdf.ts
+@@ -4,6 +4,7 @@ import type { GameState } from "@/types/game";
+ import { battingLines, battingTeam, lineScore, teamOf, type LoggedPlay, type Team } from "@/lib/boxScore";
+ import { inningsPitched, pitchingLines } from "@/lib/pitching";
+ import { sequence } from "@/lib/pitches";
++import { challengeLabel } from "@/lib/challenges";
+ import { average, describeRunners, fileBaseName, type GameInfo } from "@/lib/exportCsv";
+ import { BASES, FIELD, LEGEND, isBallInPlay, isHit, markerColor, sprayPoint, toXY } from "@/lib/sprayGeometry";
+ 
+@@ -229,7 +230,7 @@ export function exportPdf(log: LoggedPlay[], state: GameState, info: GameInfo) {
+       half(before),
+       play.batter || "",
+       play.action,
+-      play.description,
++      play.challenge ? `${play.description}\n[${challengeLabel(play.challenge, info.teamNames)}]` : play.description,
+       play.pitches?.length ? `${play.count ? `${play.count}: ` : ""}${sequence(play.pitches)}` : "",
+       describeRunners(play.runners),
+       play.rbi || "",
+diff --git a/src/lib/forcedRunners.test.ts b/src/lib/forcedRunners.test.ts
+new file mode 100644
+index 0000000..13f2ca1
+--- /dev/null
++++ b/src/lib/forcedRunners.test.ts
+@@ -0,0 +1,73 @@
++import { describe, expect, it } from "vitest";
++import { INITIAL_GAME_STATE, applyPlayToState, withForcedRunners, type GameState, type Play } from "@/types/game";
++import { checkPlay } from "./checkPlay";
++import { battingLines, lineScore, type LoggedPlay } from "./boxScore";
++import { pitchingLines } from "./pitching";
++
++const play = (p: Partial<Play> & Pick<Play, "action">): Play => ({
++  description: p.action,
++  runners: [],
++  rbi: 0,
++  outs_recorded: 0,
++  fielders_involved: [],
++  confidence: "high",
++  ...p,
++});
++// what the parser tends to send for "X walks": only the batter
++const walk = (batter: string) => play({ action: "walk", batter, pitcher: "Ace", runners: [{ from: "home", to: "1st", runner: batter }] });
++
++// scores plays the way the page does: checked against the bases, then applied
++function playGame(plays: Play[], start: GameState = INITIAL_GAME_STATE) {
++  let state = start;
++  const log: LoggedPlay[] = [];
++  for (const p of plays) {
++    const checked = checkPlay(p, state).play;
++    const after = applyPlayToState(state, checked);
++    log.push({ play: checked, before: state, after });
++    state = after;
++  }
++  return { log, state };
++}
++
++describe("walking batter after batter", () => {
++  it("keeps every runner and forces runs in once the bases are loaded", () => {
++    const { log, state } = playGame(["A", "B", "C", "D", "E", "F"].map(walk));
++    expect(state.runners).toEqual({ first: "F", second: "E", third: "D" });
++    expect(state.score.away).toBe(3);
++    expect(lineScore(log, state).away.runs).toBe(3);
++    // each forced-in run is an rbi for the batter who walked, and a run for the runner
++    const lines = battingLines(log);
++    expect(lines.find((l) => l.name === "D")?.rbi).toBe(1);
++    expect(lines.find((l) => l.name === "A")?.r).toBe(1);
++    expect(lines.find((l) => l.name === "C")?.r).toBe(1);
++    expect(pitchingLines(log)[0]).toMatchObject({ bb: 6, r: 3, er: 3 });
++  });
++
++  it("does the same for hit batters", () => {
++    const hbp = (b: string) => play({ action: "hit by pitch", batter: b, runners: [{ from: "home", to: "1st", runner: b }] });
++    const { state } = playGame(["A", "B", "C", "D"].map(hbp));
++    expect(state.runners).toEqual({ first: "D", second: "C", third: "B" });
++    expect(state.score.away).toBe(1);
++  });
++
++  it("only pushes the runners who are forced", () => {
++    // runners on first and third: the walk forces the man on first, not third
++    const start = { ...INITIAL_GAME_STATE, runners: { first: "A", second: null, third: "C" } };
++    const { state } = playGame([walk("B")], start);
++    expect(state.runners).toEqual({ first: "B", second: "A", third: "C" });
++    expect(state.score.away).toBe(0);
++  });
++
++  it("leaves a play that already moves the runners alone", () => {
++    const start = { ...INITIAL_GAME_STATE, runners: { first: "A", second: null, third: null } };
++    const full = play({ action: "walk", batter: "B", runners: [{ from: "1st", to: "2nd", runner: "A" }, { from: "home", to: "1st", runner: "B" }] });
++    expect(withForcedRunners(full, start)).toBe(full);
++  });
++
++  it("never lets a single put the batter on top of a runner the play forgot", () => {
++    const start = { ...INITIAL_GAME_STATE, runners: { first: "A", second: null, third: null } };
++    const single = play({ action: "single", batter: "B", runners: [{ from: "home", to: "1st", runner: "B" }] });
++    const { state } = playGame([single], start);
++    expect(state.runners).toEqual({ first: "B", second: "A", third: null });
++  });
++});
+diff --git a/src/lib/scorecard.test.ts b/src/lib/scorecard.test.ts
+new file mode 100644
+index 0000000..412fff9
+--- /dev/null
++++ b/src/lib/scorecard.test.ts
+@@ -0,0 +1,98 @@
++import { describe, expect, it } from "vitest";
++import { INITIAL_GAME_STATE, applyPlayToState, type GameState, type Play } from "@/types/game";
++import type { LoggedPlay } from "./boxScore";
++import { checkPlay } from "./checkPlay";
++import { parseShorthand } from "./shorthand";
++import { cellAt, notation, scorecard } from "./scorecard";
++
++const play = (p: Partial<Play> & Pick<Play, "action">): Play => ({
++  description: p.action,
++  runners: [],
++  rbi: 0,
++  outs_recorded: 0,
++  fielders_involved: [],
++  confidence: "high",
++  ...p,
++});
++
++function playGame(plays: (Play | string)[]) {
++  let state: GameState = INITIAL_GAME_STATE;
++  const log: LoggedPlay[] = [];
++  for (const p of plays) {
++    const parsed = typeof p === "string" ? parseShorthand(p, state)! : p;
++    const checked = checkPlay(parsed, state).play;
++    const after = applyPlayToState(state, checked);
++    log.push({ play: checked, before: state, after, slot: null });
++    state = after;
++  }
++  return { log, state };
++}
++
++describe("scorebook notation", () => {
++  it.each([
++    [play({ action: "ground out", fielders_involved: ["6", "3"], outs_recorded: 1 }), "6-3"],
++    [play({ action: "ground out", fielders_involved: ["6", "4", "3"], outs_recorded: 2 }), "6-4-3 DP"],
++    [play({ action: "ground out", fielders_involved: ["3"], outs_recorded: 1 }), "3U"],
++    [play({ action: "fly out", fielders_involved: ["8"] }), "F8"],
++    [play({ action: "line out", fielders_involved: ["9"] }), "L9"],
++    [play({ action: "pop out", fielders_involved: ["4"] }), "P4"],
++    [play({ action: "sacrifice fly", fielders_involved: ["9"] }), "SF9"],
++    [play({ action: "error", fielders_involved: ["5"] }), "E5"],
++    [play({ action: "strikeout", pitches: ["B", "C", "C", "C"] }), "ꓘ"],
++    [play({ action: "strikeout", pitches: ["S", "S", "S"] }), "K"],
++    [play({ action: "double" }), "2B"],
++  ])("%#: %s", (p, expected) => {
++    expect(notation(p)).toBe(expected);
++  });
++});
++
++describe("the scorecard", () => {
++  it("follows a runner around the bases from the box he batted in", () => {
++    const single = play({ action: "single", batter: "A", runners: [{ from: "home", to: "1st", runner: "A" }] });
++    const sb = play({ action: "stolen base", runners: [{ from: "1st", to: "2nd", runner: "A" }] });
++    const double = play({ action: "double", batter: "B", rbi: 1, runners: [{ from: "2nd", to: "home", runner: "A" }, { from: "home", to: "2nd", runner: "B" }] });
++    const { log } = playGame([single, sb, double, "K", "6-3", "F8"]);
++    const card = scorecard(log, "away");
++    const a = cellAt(card, 0, { inning: 1, around: 0 })!;
++    expect(a).toMatchObject({ notation: "1B", reached: 4, scored: true, notes: ["SB", "2B"] });
++    const b = cellAt(card, 1, { inning: 1, around: 0 })!;
++    expect(b).toMatchObject({ notation: "2B", reached: 2, scored: false, rbi: 1, out: null });
++    expect(cellAt(card, 2, { inning: 1, around: 0 })).toMatchObject({ notation: "K", out: 1 });
++    expect(cellAt(card, 3, { inning: 1, around: 0 })).toMatchObject({ notation: "6-3", out: 2 });
++    expect(cellAt(card, 4, { inning: 1, around: 0 })).toMatchObject({ notation: "F8", out: 3 });
++    // the next inning starts with the sixth spot
++    expect(card.cells.filter((c) => c.inning === 1)).toHaveLength(5);
++  });
++
++  it("marks the out a runner made on someone else's double play", () => {
++    const { log } = playGame(["walk", "6-4-3", "F7"]);
++    const card = scorecard(log, "away");
++    expect(cellAt(card, 0, { inning: 1, around: 0 })).toMatchObject({ notation: "BB", reached: 1, out: 1 });
++    expect(cellAt(card, 1, { inning: 1, around: 0 })).toMatchObject({ notation: "6-4-3 DP", out: 2 });
++    expect(cellAt(card, 2, { inning: 1, around: 0 })).toMatchObject({ out: 3 });
++  });
++
++  it("scores everyone on base when a walk is forced in with the bases loaded", () => {
++    const { log } = playGame(["walk", "walk", "walk", "walk"]);
++    const card = scorecard(log, "away");
++    expect(cellAt(card, 0, { inning: 1, around: 0 })).toMatchObject({ scored: true, reached: 4 });
++    expect(cellAt(card, 3, { inning: 1, around: 0 })).toMatchObject({ reached: 1 });
++  });
++
++  it("adds a column for an inning a spot bats twice in", () => {
++    const walks = Array.from({ length: 10 }, () => "walk");
++    const { log } = playGame(walks);
++    const card = scorecard(log, "away");
++    expect(card.columns.filter((c) => c.inning === 1)).toEqual([
++      { inning: 1, around: 0 },
++      { inning: 1, around: 1 },
++    ]);
++    expect(cellAt(card, 0, { inning: 1, around: 1 })).toMatchObject({ notation: "BB" });
++  });
++
++  it("leaves the other team's plays out", () => {
++    const { log } = playGame(["K", "K", "K", "walk"]);
++    expect(scorecard(log, "home").cells).toHaveLength(1);
++    expect(scorecard(log, "away").cells).toHaveLength(3);
++  });
++});
+diff --git a/src/lib/scorecard.ts b/src/lib/scorecard.ts
+new file mode 100644
+index 0000000..5cab768
+--- /dev/null
++++ b/src/lib/scorecard.ts
+@@ -0,0 +1,260 @@
++import type { GameState, Play } from "@/types/game";
++import { battingTeam, isPlateAppearance, type LoggedPlay, type Team } from "@/lib/boxScore";
++
++// The game as a paper scorecard: one row per batting-order spot, one column
++// per inning, and in each box the plate appearance the way a scorer draws it,
++// with the result in scorebook notation (1B, 6-3, F8, K), the bases the batter
++// went on to reach as a runner, the out he made, and a filled diamond if he
++// scored.
++//
++// A runner is followed from the plate appearance that put him on base through
++// every later play in the half-inning, by the base he stands on rather than
++// by name, so unnamed batters are drawn just as well.
++
++type Base = "1st" | "2nd" | "3rd";
++const BASES: Base[] = ["1st", "2nd", "3rd"];
++const RANK: Record<string, number> = { home: 0, "1st": 1, "2nd": 2, "3rd": 3 };
++const BATTER_REACHES: Record<string, Base> = {
++  single: "1st",
++  walk: "1st",
++  "hit by pitch": "1st",
++  error: "1st",
++  "fielder's choice": "1st",
++  double: "2nd",
++  triple: "3rd",
++};
++
++export interface ScorecardCell {
++  // the plate appearance's place in the log
++  index: number;
++  team: Team;
++  // batting-order spot, 0-8
++  slot: number;
++  inning: number;
++  // the second time a spot bats in one inning (batting around), 1 and so on
++  around: number;
++  batter: string | null;
++  notation: string;
++  // 0 put out at the plate or never reached, 1-3 the furthest base reached
++  // safely, 4 scored
++  reached: number;
++  scored: boolean;
++  // the out of the inning he made, batting or running, 1-3
++  out: number | null;
++  rbi: number;
++  pitches: number;
++  count: string | null;
++  // how he moved on later plays: SB, WP, CS and the like
++  notes: string[];
++}
++
++export interface ScorecardRow {
++  slot: number;
++  // everyone who batted in the spot, starter first
++  names: string[];
++}
++
++export interface Scorecard {
++  team: Team;
++  rows: ScorecardRow[];
++  // one per inning, plus an extra for an inning a spot batted twice in
++  columns: { inning: number; around: number }[];
++  cells: ScorecardCell[];
++}
++
++export function notation(play: Play): string {
++  const action = play.action.toLowerCase();
++  const f = play.fielders_involved ?? [];
++  const throws = f.join("-");
++  const dp = play.outs_recorded >= 2 ? (play.outs_recorded >= 3 ? " TP" : " DP") : "";
++  switch (action) {
++    case "single":
++      return "1B";
++    case "double":
++      return "2B";
++    case "triple":
++      return "3B";
++    case "home run":
++      return "HR";
++    case "walk":
++      return play.pitches && play.pitches.length === 0 ? "IBB" : "BB";
++    case "hit by pitch":
++      return "HBP";
++    case "strikeout": {
++      const last = play.pitches?.[play.pitches.length - 1];
++      const looking = last === "C" || /\b(looking|called|rung up)\b/i.test(play.description);
++      // the backwards K is the scorebook's strikeout looking
++      return looking ? "ꓘ" : "K";
++    }
++    case "ground out":
++      return (f.length === 1 ? `${f[0]}U` : throws || "G") + dp;
++    case "fly out":
++      return `F${f[0] ?? ""}${dp}`;
++    case "line out":
++      return `L${f[0] ?? ""}${dp}`;
++    case "pop out":
++      return `P${f[0] ?? ""}${dp}`;
++    case "sacrifice fly":
++      return `SF${f[0] ?? ""}`;
++    case "sacrifice bunt":
++      return `SH${throws ? ` ${throws}` : ""}`;
++    case "error":
++      return `E${f[0] ?? ""}`;
++    case "fielder's choice":
++      return `FC${f[0] ?? ""}`;
++    default:
++      return action.toUpperCase().slice(0, 4);
++  }
++}
++
++const RUNNER_NOTE: Record<string, string> = {
++  "stolen base": "SB",
++  "caught stealing": "CS",
++  pickoff: "PO",
++  "wild pitch": "WP",
++  "passed ball": "PB",
++  balk: "BK",
++  error: "E",
++};
++
++// how far a runner went on someone else's plate appearance: "the batter's
++// single", written as the batter's spot (#4) in some scorebooks; here the
++// result's notation
++const advanceNote = (play: Play) => RUNNER_NOTE[play.action.toLowerCase()] ?? notation(play);
++
++export function scorecard(log: LoggedPlay[], team: Team, scheduled = 9): Scorecard {
++  const cells: ScorecardCell[] = [];
++  const rows = new Map<number, ScorecardRow>();
++  let order = 0;
++  // who stands on each base, as the box of the plate appearance that put him
++  // there; boxes of the other team's half are never touched
++  let on: Record<Base, ScorecardCell | null> = { "1st": null, "2nd": null, "3rd": null };
++  let half = "";
++  let outs = 0;
++  const seen = new Map<string, number>();
++  let lastInning = 0;
++
++  for (let index = 0; index < log.length; index++) {
++    const { play, before, slot } = log[index];
++    lastInning = Math.max(lastInning, before.inning);
++    if (battingTeam(before.half) !== team) continue;
++    const thisHalf = `${before.inning}-${before.half}`;
++    if (thisHalf !== half) {
++      half = thisHalf;
++      on = { "1st": null, "2nd": null, "3rd": null };
++      outs = before.outs;
++    }
++
++    const action = play.action.toLowerCase();
++    let cell: ScorecardCell | null = null;
++    if (isPlateAppearance(action)) {
++      const spot = slot ?? order % 9;
++      order = slot != null ? slot + 1 : order + 1;
++      const key = `${spot}:${before.inning}`;
++      const around = seen.get(key) ?? 0;
++      seen.set(key, around + 1);
++      const name = play.batter?.trim() || null;
++      const row = rows.get(spot) ?? { slot: spot, names: [] };
++      if (name && !row.names.some((n) => n.toLowerCase() === name.toLowerCase())) row.names.push(name);
++      rows.set(spot, row);
++      cell = {
++        index,
++        team,
++        slot: spot,
++        inning: before.inning,
++        around,
++        batter: name,
++        notation: notation(play),
++        reached: 0,
++        scored: false,
++        out: null,
++        rbi: play.rbi || 0,
++        pitches: play.pitches?.length ?? 0,
++        count: play.count ?? null,
++        notes: [],
++      };
++      cells.push(cell);
++    }
++
++    // everyone is placed from where they stood before the play, so the order
++    // the play lists them in doesn't matter
++    const was = { ...on };
++    const moved = new Set<string>();
++    let made = 0;
++    const outAt = () => {
++      made++;
++      return outs < 3 ? ++outs : outs;
++    };
++    for (const r of play.runners) {
++      const box = r.from === "home" ? cell : was[r.from as Base] ?? null;
++      if (r.from !== "home") {
++        moved.add(r.from);
++        if (on[r.from as Base] === box) on[r.from as Base] = null;
++      }
++      if (!box) {
++        if (r.to === "out") outAt();
++        continue;
++      }
++      if (r.from !== "home" && box !== cell) box.notes.push(advanceNote(play));
++      if (r.to === "out") {
++        box.out = outAt();
++      } else if (r.to === "home") {
++        box.reached = 4;
++        box.scored = true;
++      } else if (RANK[r.to]) {
++        box.reached = Math.max(box.reached, RANK[r.to]);
++        on[r.to as Base] = box;
++      }
++    }
++
++    if (cell) {
++      const batterListed = play.runners.some((r) => r.from === "home");
++      if (!batterListed) {
++        if (action === "home run") {
++          cell.reached = 4;
++          cell.scored = true;
++        } else if (BATTER_REACHES[action]) {
++          const base = BATTER_REACHES[action];
++          cell.reached = Math.max(cell.reached, RANK[base]);
++          on[base] = cell;
++        } else if (play.outs_recorded > play.runners.filter((r) => r.to === "out").length) {
++          cell.out = outAt();
++        }
++      }
++      // a home run brings in everyone still on base
++      if (action === "home run") {
++        for (const b of BASES) {
++          const box = on[b];
++          if (box && !moved.has(b)) {
++            box.reached = 4;
++            box.scored = true;
++            box.notes.push("HR");
++          }
++          on[b] = null;
++        }
++      }
++    }
++    // a play that records outs without saying whose still counts them
++    while (made < play.outs_recorded) outAt();
++  }
++
++  const innings = Math.max(scheduled, lastInning);
++  const columns: Scorecard["columns"] = [];
++  for (let inning = 1; inning <= innings; inning++) {
++    const extra = Math.max(0, ...cells.filter((c) => c.inning === inning).map((c) => c.around));
++    for (let around = 0; around <= extra; around++) columns.push({ inning, around });
++  }
++  return {
++    team,
++    rows: Array.from({ length: 9 }, (_, slot) => rows.get(slot) ?? { slot, names: [] }),
++    columns,
++    cells,
++  };
++}
++
++// the box for a spot in a column, if that spot batted there
++export const cellAt = (card: Scorecard, slot: number, column: { inning: number; around: number }) =>
++  card.cells.find((c) => c.slot === slot && c.inning === column.inning && c.around === column.around) ?? null;
++
++// whether this half-inning is the one being played now
++export const isNow = (state: GameState, team: Team, inning: number) => battingTeam(state.half) === team && state.inning === inning && !state.final;
+diff --git a/src/lib/sprayGeometry.test.ts b/src/lib/sprayGeometry.test.ts
+index 417841a..9964a35 100644
+--- a/src/lib/sprayGeometry.test.ts
++++ b/src/lib/sprayGeometry.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, it, expect } from "vitest";
+-import { FIELD, isBallInPlay, isHit, sprayPoint, sprayPolar } from "./sprayGeometry";
++import { BASES, FIELD, describeSpot, isBallInPlay, isHit, runnerPath, sprayPoint, sprayPolar, toPolar, toXY } from "./sprayGeometry";
+ import { parseShorthand } from "./shorthand";
+ import { INITIAL_GAME_STATE } from "@/types/game";
+ import type { Play } from "@/types/game";
+@@ -127,3 +127,46 @@ describe("sprayPolar matches the play-by-play", () => {
+     expect(infield(e5.radius)).toBe(true);
+   });
+ });
++
++describe("dragging a dot", () => {
++  it("names the spot it was dropped on in the play-by-play's words", () => {
++    expect(describeSpot(toXY(-22, 150))).toBe("left-center gap");
++    expect(describeSpot(toXY(30, 170))).toBe("deep right field");
++    expect(describeSpot(toXY(0, 115))).toBe("shallow center field");
++    expect(describeSpot(toXY(-40, 140))).toBe("left field line");
++    expect(describeSpot(toXY(-15, 90))).toBe("shortstop");
++    expect(describeSpot(toXY(0, 15))).toBe("in front of the plate");
++    expect(describeSpot(toXY(-20, FIELD.fence + 15))).toBe("over the fence in left field");
++    expect(describeSpot(toXY(-60, 120))).toMatch(/^foul territory/);
++  });
++
++  it("puts a dragged ball exactly where it was dropped", () => {
++    expect(sprayPoint(play({ hit_location: "left field", spray: { x: 42, y: 77 } }), 3)).toEqual({ x: 42, y: 77 });
++  });
++
++  it("round-trips a point through its angle and distance", () => {
++    const p = toPolar(toXY(-25, 130));
++    expect(p.angle).toBeCloseTo(-25);
++    expect(p.radius).toBeCloseTo(130);
++  });
++});
++
++describe("runner paths", () => {
++  it("follows the bases from where he started to where he ended", () => {
++    expect(runnerPath("1st", "3rd")).toEqual([BASES.first, BASES.second, BASES.third]);
++    expect(runnerPath("2nd", "home")).toEqual([BASES.second, BASES.third, FIELD.home]);
++    expect(runnerPath("home", "home")).toHaveLength(5);
++    // put out going for the next base
++    expect(runnerPath("1st", "out")).toEqual([BASES.first, BASES.second]);
++    expect(runnerPath("2nd", "2nd")).toEqual([]);
++  });
++});
++
++describe("words and dots agree", () => {
++  it("reads a dot back as the outfield words that placed it", () => {
++    for (const where of ["left field line", "left field", "left-center gap", "center field", "right-center gap", "right field", "right field line"]) {
++      const p = sprayPolar(play({ action: "double", hit_location: where }));
++      expect(describeSpot(toXY(p.angle, p.radius))).toBe(where);
++    }
++  });
++});
+diff --git a/src/lib/sprayGeometry.ts b/src/lib/sprayGeometry.ts
+index 2ca270e..d3632ca 100644
+--- a/src/lib/sprayGeometry.ts
++++ b/src/lib/sprayGeometry.ts
+@@ -201,6 +201,8 @@ function spread(index: number): [number, number] {
+ }
+ 
+ export function sprayPoint(play: Play, index: number) {
++  // a dot the scorer dragged stays exactly where they put it
++  if (play.spray && Number.isFinite(play.spray.x) && Number.isFinite(play.spray.y)) return { x: play.spray.x, y: play.spray.y };
+   const { angle, radius } = sprayPolar(play);
+   const [da, dr] = spread(index);
+   // keep the dot inside fair territory however it is nudged, and a home run
+@@ -209,3 +211,53 @@ export function sprayPoint(play: Play, index: number) {
+   const r = radius > FIELD.fence ? Math.max(FIELD.fence + 8, radius + dr) : Math.min(FIELD.fence - 4, Math.max(10, radius + dr));
+   return toXY(a, r);
+ }
++
++// the chart point back to an angle (0 is center field, negative is left) and
++// a distance from home
++export function toPolar(point: { x: number; y: number }): SprayPolar {
++  const dx = point.x - FIELD.home.x;
++  const dy = FIELD.home.y - point.y;
++  return { angle: (Math.atan2(dx, dy) * 180) / Math.PI, radius: Math.hypot(dx, dy) };
++}
++
++// Words for a spot on the chart, in the same terms the play-by-play uses, so
++// a dot dragged to the left-center gap reads "left-center gap" in the log
++export function describeSpot(point: { x: number; y: number }): string {
++  const { angle, radius } = toPolar(point);
++  if (Math.abs(angle) > 45 || point.y > FIELD.home.y) return `foul territory, ${angle < 0 ? "third" : "first"} base side`;
++  if (radius > FIELD.fence) {
++    const side = angle < -15 ? "left field" : angle > 15 ? "right field" : "center field";
++    return `over the fence in ${side}`;
++  }
++  if (radius < 26) return "in front of the plate";
++  if (radius < FIELD.dirt) {
++    if (radius < 58 && Math.abs(angle) < 12) return "pitcher";
++    if (angle < -27) return "third base";
++    if (angle < -6) return "shortstop";
++    if (angle <= 6) return "up the middle";
++    if (angle <= 27) return "second base";
++    return "first base";
++  }
++  const depth = radius < 125 ? "shallow " : radius > 162 ? "deep " : "";
++  const where =
++    // halfway between the angles sprayPolar draws each of these at, so a dot
++    // left where the words put it reads back the same words
++    angle < -36 ? "left field line" : angle < -25.5 ? "left field" : angle < -11 ? "left-center gap" : angle <= 11 ? "center field" : angle <= 25.5 ? "right-center gap" : angle <= 36 ? "right field" : "right field line";
++  return depth + where;
++}
++
++// home, the three bases and home again: the path a runner takes
++const BASE_PATH = ["home", "1st", "2nd", "3rd", "home"] as const;
++const BASE_POINTS: Record<string, { x: number; y: number }> = { home: FIELD.home, "1st": BASES.first, "2nd": BASES.second, "3rd": BASES.third };
++
++// the points a runner passes going from one base to another, home last when
++// he scores; a runner put out is drawn to the base he was going for
++export function runnerPath(from: string, to: string): { x: number; y: number }[] {
++  const start = from === "home" ? 0 : BASE_PATH.indexOf(from as (typeof BASE_PATH)[number]);
++  if (start < 0) return [];
++  const end = to === "out" ? Math.min(start + 1, 4) : to === "home" ? 4 : BASE_PATH.indexOf(to as (typeof BASE_PATH)[number], 1);
++  if (end <= start) return [];
++  return BASE_PATH.slice(start, end + 1).map((b) => BASE_POINTS[b]);
++}
++
++export const basePoint = (base: "first" | "second" | "third") => BASES[base];
+diff --git a/src/lib/stress.test.ts b/src/lib/stress.test.ts
+new file mode 100644
+index 0000000..a9f150e
+--- /dev/null
++++ b/src/lib/stress.test.ts
+@@ -0,0 +1,240 @@
++import { describe, expect, it } from "vitest";
++import { INITIAL_GAME_STATE, applyPlayToState, runsScored, type GameState, type Play } from "@/types/game";
++import { battingLines, battingTeam, lineScore, type LoggedPlay, type Team } from "./boxScore";
++import { checkPlay } from "./checkPlay";
++import { openQuestions } from "./clarify";
++import { pitchingLines } from "./pitching";
++import { replayLog } from "./replay";
++import { scorecard } from "./scorecard";
++import { parseShorthand } from "./shorthand";
++
++// Stress test: hundreds of random games played through the same steps as the
++// page (parse, check against the bases, answer whatever the app asks, apply),
++// with the bookkeeping checked after every play. Plays are a mix of the
++// scorer's shorthand and the kind of incomplete play the AI sends back (a
++// walk that only moves the batter, a single that forgets the runner on
++// first), since those are what lost runners before.
++
++// a small seeded generator, so a failure can be replayed exactly
++function rng(seed: number) {
++  let s = seed >>> 0;
++  return () => {
++    s = (s + 0x6d2b79f5) >>> 0;
++    let t = s;
++    t = Math.imul(t ^ (t >>> 15), t | 1);
++    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
++    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++  };
++}
++
++const NAMES: Record<Team, string[]> = {
++  away: ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"],
++  home: ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9"],
++};
++
++const base = (p: Partial<Play> & Pick<Play, "action">): Play => ({
++  description: p.action,
++  runners: [],
++  rbi: 0,
++  outs_recorded: 0,
++  fielders_involved: [],
++  confidence: "high",
++  ...p,
++});
++
++const occupied = (s: GameState) => (["first", "second", "third"] as const).filter((k) => s.runners[k]);
++const BASE_OF = { first: "1st", second: "2nd", third: "3rd" } as const;
++
++function randomPlay(r: () => number, state: GameState, batter: string): Play | null {
++  const pick = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)];
++  const on = occupied(state);
++  const roll = r();
++  const shorthand = (t: string) => {
++    const p = parseShorthand(t, state);
++    return p ? { ...p, batter } : null;
++  };
++  if (roll < 0.14) return base({ action: "walk", batter, runners: [{ from: "home", to: "1st", runner: batter }] });
++  if (roll < 0.17) return base({ action: "hit by pitch", batter, runners: [{ from: "home", to: "1st", runner: batter }] });
++  if (roll < 0.27) return base({ action: "single", batter, hit_location: pick(["left field", "center field", "right field"]), runners: [{ from: "home", to: "1st", runner: batter }] });
++  if (roll < 0.31) return base({ action: "double", batter, hit_location: "left-center gap", runners: [{ from: "home", to: "2nd", runner: batter }] });
++  if (roll < 0.32) return base({ action: "triple", batter, hit_location: "right field line", runners: [{ from: "home", to: "3rd", runner: batter }] });
++  if (roll < 0.35) return base({ action: "home run", batter, hit_location: "left field", rbi: on.length + 1, runners: [{ from: "home", to: "home", runner: batter }] });
++  if (roll < 0.37 && on.length) {
++    const k = pick(on);
++    const next = k === "first" ? "2nd" : k === "second" ? "3rd" : "home";
++    const ahead = k === "first" ? "second" : k === "second" ? "third" : null;
++    if (ahead && state.runners[ahead]) return null;
++    return base({ action: pick(["stolen base", "wild pitch", "passed ball"]), runners: [{ from: BASE_OF[k], to: next, runner: state.runners[k] }] });
++  }
++  if (roll < 0.39 && on.length === 1) return shorthand(pick(["CS", "picked off"]));
++  if (roll < 0.45) return shorthand("E" + pick(["4", "5", "6"]));
++  if (roll < 0.62) return shorthand(pick(["K", "K looking", "struck out swinging"]));
++  if (roll < 0.8) return shorthand(pick(["6-3", "4-3", "5-3", "U3", "1-3"]));
++  if (roll < 0.9) return shorthand(pick(["F7", "F8", "F9", "L6", "P4"]));
++  if (roll < 0.95 && state.runners.first && state.outs < 2) return shorthand("6-4-3");
++  if (state.runners.third && state.outs < 2) {
++    return base({ action: "sacrifice fly", batter, fielders_involved: ["8"], hit_location: "center field", rbi: 1, outs_recorded: 1, runners: [{ from: "3rd", to: "home", runner: state.runners.third }, { from: "home", to: "out", runner: batter }] });
++  }
++  return shorthand("F8");
++}
++
++// answers whatever the app asks, picking an option at random, the way a scorer
++// would tap through the questions
++function settle(play: Play, state: GameState, transcript: string, r: () => number): Play {
++  let current = checkPlay(play, state).play;
++  const resolved: string[] = [];
++  for (let i = 0; i < 12; i++) {
++    const q = openQuestions(current, { state, transcript, resolved }).find((x) => x.required && !x.textEntry);
++    if (!q) return current;
++    const option = q.options[Math.floor(r() * q.options.length)];
++    current = checkPlay(option.play, state).play;
++    resolved.push(q.id, ...(option.resolves ?? []));
++  }
++  return current;
++}
++
++interface Played {
++  log: LoggedPlay[];
++  state: GameState;
++}
++
++function playRandomGame(seed: number, maxPlays = 400): Played {
++  const r = rng(seed);
++  let state: GameState = INITIAL_GAME_STATE;
++  const log: LoggedPlay[] = [];
++  const up: Record<Team, number> = { away: 0, home: 0 };
++
++  for (let n = 0; n < maxPlays && !state.final; n++) {
++    const team = battingTeam(state.half);
++    const batter = NAMES[team][up[team] % 9];
++    const raw = randomPlay(r, state, batter);
++    if (!raw) continue;
++    const pitcher = team === "away" ? "Home ace" : "Away ace";
++    const play = settle({ ...raw, pitcher, pitches: ["B", "C", "X"] }, state, raw.description, r);
++    const before = state;
++    const after = applyPlayToState(before, play);
++    const pa = !["stolen base", "wild pitch", "passed ball", "caught stealing", "pickoff"].includes(play.action);
++    log.push({ play, before, after, slot: pa ? up[team] % 9 : null });
++    if (pa) up[team]++;
++    checkStep(before, play, after, seed, n);
++    state = after;
++  }
++  return { log, state };
++}
++
++// what must hold after every play
++function checkStep(before: GameState, play: Play, after: GameState, seed: number, n: number) {
++  const where = `seed ${seed}, play ${n} (${play.action})`;
++  const halfOver = after.half !== before.half || after.inning !== before.inning || !!after.final;
++
++  // nobody is on two bases at once
++  const names = occupied(after).map((k) => after.runners[k]!.toLowerCase());
++  expect(new Set(names).size, `${where}: a runner on two bases`).toBe(names.length);
++
++  // the score only goes up, and only for the side at bat
++  const team = battingTeam(before.half);
++  const other = team === "away" ? "home" : "away";
++  expect(after.score[other], where).toBe(before.score[other]);
++  expect(after.score[team], where).toBeGreaterThanOrEqual(before.score[team]);
++
++  if (!halfOver) {
++    // a runner the play didn't move is still on his base, and nobody vanished:
++    // runners after = before + batter safe - scored - put out
++    // (a home run brings everyone in whether the play lists them or not)
++    for (const k of occupied(before)) {
++      if (play.action === "home run" || play.runners.some((r) => r.from === BASE_OF[k])) continue;
++      expect(after.runners[k], `${where}: ${before.runners[k]} left ${k} without moving`).toBe(before.runners[k]);
++    }
++    for (const r of play.runners) {
++      if (r.to === "1st" || r.to === "2nd" || r.to === "3rd") {
++        const key = r.to === "1st" ? "first" : r.to === "2nd" ? "second" : "third";
++        expect(after.runners[key], `${where}: nobody where ${r.runner ?? "a runner"} went`).not.toBeNull();
++      }
++    }
++    expect(after.outs, where).toBe(before.outs + play.outs_recorded);
++    expect(after.outs, where).toBeLessThan(3);
++  }
++
++  // every run the play counts is a runner who crossed the plate
++  if (!after.final) expect(after.score[team] - before.score[team], where).toBe(runsScored(play, before));
++}
++
++// what must hold for a whole game
++function checkGame({ log, state }: Played, seed: number) {
++  const where = `seed ${seed}`;
++  const line = lineScore(log, state);
++  for (const team of ["away", "home"] as Team[]) {
++    expect(line[team].runs, where).toBe(state.score[team]);
++    const byInning = line[team].runsByInning.reduce<number>((a, b) => a + (b ?? 0), 0);
++    expect(byInning, where).toBe(state.score[team]);
++    expect(line[team].lob, where).toBeGreaterThanOrEqual(0);
++    expect(line[team].lob, where).toBeLessThanOrEqual(3 * line.innings);
++
++    const runsByBatter = battingLines(log)
++      .filter((b) => b.team === team)
++      .reduce((a, b) => a + b.r, 0);
++    const pitchers = pitchingLines(log).filter((p) => p.team !== team);
++    const allowed = pitchers.reduce((a, p) => a + p.r, 0);
++    // a walk-off counts only the winning run, though more runners may cross
++    const walkOff = log.some((e) => e.after.final && e.before.half === "bottom" && team === "home");
++    if (!walkOff) {
++      expect(runsByBatter, `${where}: ${team} runs by batter`).toBe(state.score[team]);
++      expect(allowed, `${where}: runs charged to ${team}'s opponents`).toBe(state.score[team]);
++      const card = scorecard(log, team);
++      expect(card.cells.filter((c) => c.scored).length, `${where}: ${team} scorecard runs`).toBe(state.score[team]);
++    }
++    for (const p of pitchers) expect(p.er, where).toBeLessThanOrEqual(p.r);
++  }
++  const pitches = pitchingLines(log).reduce((a, p) => a + (p.pitches ?? 0), 0);
++  expect(pitches, where).toBe(log.reduce((a, e) => a + (e.play.pitches?.length ?? 0), 0));
++
++  // playing the log again from the first pitch lands in the same place
++  const again = replayLog(log);
++  expect(again.state, `${where}: replay`).toEqual(state);
++  expect(again.problems, `${where}: replay`).toEqual([]);
++}
++
++describe("stress: random games", () => {
++  it("keeps every runner, run and out straight over 500 games", () => {
++    let plays = 0;
++    let finished = 0;
++    let walks = 0;
++    const started = performance.now();
++    for (let seed = 1; seed <= 500; seed++) {
++      const game = playRandomGame(seed);
++      checkGame(game, seed);
++      plays += game.log.length;
++      walks += game.log.filter((e) => e.play.action === "walk").length;
++      if (game.state.final) finished++;
++    }
++    const ms = performance.now() - started;
++    console.info(`[stress] 500 games, ${plays} plays (${walks} walks), ${finished} finished, ${ms.toFixed(0)}ms`);
++    expect(finished).toBe(500);
++  }, 60_000);
++
++  it("walks ten batters in a row without losing anyone", () => {
++    let state: GameState = INITIAL_GAME_STATE;
++    for (let i = 0; i < 10; i++) {
++      const b = NAMES.away[i % 9] + (i >= 9 ? "b" : "");
++      const play = checkPlay(base({ action: "walk", batter: b, runners: [{ from: "home", to: "1st", runner: b }] }), state).play;
++      state = applyPlayToState(state, play);
++    }
++    expect(state.score.away).toBe(7);
++    expect(occupied(state)).toHaveLength(3);
++  });
++
++  it("handles a very long game quickly", () => {
++    // twenty games end to end: far longer than any real game, to see that
++    // nothing slows down as the log grows
++    const many = Array.from({ length: 20 }, (_, i) => playRandomGame(9000 + i).log).flat();
++    const t0 = performance.now();
++    lineScore(many, many[many.length - 1].after);
++    battingLines(many);
++    pitchingLines(many);
++    scorecard(many, "away");
++    replayLog(many);
++    const ms = performance.now() - t0;
++    console.info(`[stress] ${many.length}-play log: box score, pitching, scorecard and replay in ${ms.toFixed(0)}ms`);
++    expect(ms).toBeLessThan(1500);
++  });
++});
+diff --git a/src/pages/Index.tsx b/src/pages/Index.tsx
+index 4720441..344cb45 100644
+--- a/src/pages/Index.tsx
++++ b/src/pages/Index.tsx
+@@ -1,5 +1,9 @@
+ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+-import { Download, FileSpreadsheet, FileText, Keyboard, Pencil, RotateCcw, Trash2, Undo2, X } from "lucide-react";
++import { Download, FileSpreadsheet, FileText, Flag, Keyboard, Pencil, RotateCcw, Trash2, Undo2, X } from "lucide-react";
++import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
++import { ChallengeDialog } from "@/components/ChallengeDialog";
++import { Scorecard } from "@/components/Scorecard";
++import { challengeCounts, challengeLabel } from "@/lib/challenges";
+ import { VoiceRecorder } from "@/components/VoiceRecorder";
+ import { PlayCard } from "@/components/PlayCard";
+ import { SprayChart } from "@/components/SprayChart";
+@@ -41,7 +45,8 @@ import {
+   pitchesToRestore,
+   type PitchCode,
+ } from "@/lib/pitches";
+-import { normalizePlay } from "@/lib/normalizePlay";
++import { normalizePlay, zoneFor } from "@/lib/normalizePlay";
++import { describeSpot } from "@/lib/sprayGeometry";
+ import { describePlay, describeSituation, isSkip, matchAnswer, openQuestions, type ClarifyOption } from "@/lib/clarify";
+ import { ClarifyPanel } from "@/components/ClarifyPanel";
+ import { parseShorthand } from "@/lib/shorthand";
+@@ -63,7 +68,7 @@ import {
+ } from "@/lib/lineup";
+ import { pitcherKey, pitchingLines } from "@/lib/pitching";
+ import { battingCsv, downloadCsv, fileBaseName, pitchingCsv, playByPlayCsv, type GameInfo } from "@/lib/exportCsv";
+-import { type Play, type GameState, INITIAL_GAME_STATE, REGULATION_INNINGS, applyPlayToState } from "@/types/game";
++import { type Challenge, type Play, type GameState, INITIAL_GAME_STATE, REGULATION_INNINGS, applyPlayToState } from "@/types/game";
+ 
+ // VITE_PARSE_URL points straight at a deployed endpoint - the GitHub Pages
+ // build uses the Supabase edge function, since a static site cannot hold the
+@@ -162,6 +167,8 @@ const Index = () => {
+   const count = countOf(pendingPitches);
+   // the play-by-play row the pointer is on, lit up on the spray chart
+   const [hoveredPlay, setHoveredPlay] = useState<number | null>(null);
++  const [fieldTab, setFieldTab] = useState<"spray" | "scorecard">("spray");
++  const [logTab, setLogTab] = useState<"plays" | "lineups">("plays");
+ 
+   const confirmedPlays = log.map((e) => e.play);
+ 
+@@ -187,6 +194,9 @@ const Index = () => {
+     : dueUp[batting];
+   const atBat = hasBattingOrder(lineups[batting]) ? currentBatter(lineups[batting], dueUp[batting]) : null;
+   const pitcherNow = currentPitcher(lineups[fielding]);
++  // the scorecard shows the side at bat, and follows it when the side changes
++  const [cardTeam, setCardTeam] = useState<Team>(batting);
++  useEffect(() => setCardTeam(batting), [batting]);
+   // the pitcher's count so far: confirmed plays (and taps), plus the at bat
+   // in progress
+   const pitchesNow = useMemo(() => {
+@@ -449,7 +459,12 @@ const Index = () => {
+       // the pitches were logged as they were thrown; scoring the result again
+       // doesn't change them
+       const original = log[editing]?.play;
+-      play = { ...play, pitches: original?.pitches ?? null, count: original?.count ?? play.count };
++      play = {
++        ...play,
++        pitches: original?.pitches ?? null,
++        count: original?.count ?? play.count,
++        challenge: original?.challenge ?? null,
++      };
+       applyEdit(editing, { play, slot: pendingSlot }, "Play updated");
+       setCurrentPlay(null);
+       setWarnings([]);
+@@ -549,6 +564,50 @@ const Index = () => {
+     toast(`Say or type play #${index + 1} the way it really happened.`);
+   };
+ 
++  // a spray chart dot dragged to where the ball really went: the play keeps
++  // the spot, and its location in the log follows. null puts it back
++  const handleSprayMove = async (index: number, point: { x: number; y: number } | null) => {
++    const entry = log[index];
++    if (!entry) return;
++    const old = entry.play;
++    let play: Play;
++    if (point) {
++      const where = describeSpot(point);
++      const was = old.spray ? old.spray.was ?? null : old.hit_location ?? null;
++      play = { ...old, spray: { ...point, was }, hit_location: where, field_zone: zoneFor(where, old.fielders_involved) };
++    } else {
++      const was = old.spray?.was ?? old.hit_location ?? null;
++      play = { ...old, spray: null, hit_location: was, field_zone: zoneFor(was, old.fielders_involved) };
++    }
++    const next = log.map((e, i) => (i === index ? { ...e, play } : e));
++    setLog(next);
++    toast(point ? `Play #${index + 1} moved to ${play.hit_location}.` : `Play #${index + 1} is back where the words put it.`);
++    if (gameId.current) {
++      const saved = await replacePlaysFrom(gameId.current, index, next.slice(index).map((e) => e.play));
++      if ("error" in saved) setSaveError(saved.error);
++    }
++  };
++
++  // a manager's challenge on a play. An overturned call goes straight on to
++  // scoring the play again the way the review saw it
++  const handleChallenge = async (index: number, challenge: Challenge | null) => {
++    const entry = log[index];
++    if (!entry) return;
++    const newlyOverturned = challenge?.result === "overturned" && entry.play.challenge?.result !== "overturned";
++    const next = log.map((e, i) => (i === index ? { ...e, play: { ...e.play, challenge } } : e));
++    setLog(next);
++    if (newlyOverturned) {
++      // the edit says what to do next
++      handleEdit(index);
++    } else {
++      toast(challenge ? `Challenge recorded on play #${index + 1}.` : `Challenge removed from play #${index + 1}.`);
++    }
++    if (gameId.current) {
++      const saved = await replacePlaysFrom(gameId.current, index, next.slice(index).map((e) => e.play));
++      if ("error" in saved) setSaveError(saved.error);
++    }
++  };
++
+   const handleCancelEdit = () => {
+     setEditing(null);
+     setCurrentPlay(null);
+@@ -694,26 +753,65 @@ const Index = () => {
+   const setTeam = (team: Team, name: string) => setTeamNames((prev) => ({ ...prev, [team]: name }));
+   const info = (): GameInfo => ({ teamNames: shownTeams, date: new Date(startedAt), pitchCounts, innings });
+ 
++  const panelTab = "data-[state=active]:bg-background data-[state=active]:shadow-sm text-xs";
++  const challenges = challengeCounts(confirmedPlays);
++
+   return (
+-    <div className="min-h-screen bg-background">
+-      {/* Header */}
+-      <header className="border-b bg-primary text-primary-foreground">
+-        <div className="max-w-7xl mx-auto px-4 py-4 lg:px-8 flex flex-wrap items-center gap-3">
+-          <div className="w-8 h-8 rounded-full bg-accent flex items-center justify-center text-accent-foreground font-bold text-sm">
+-            ⚾
++    <div className="min-h-screen lg:h-screen flex flex-col bg-background lg:overflow-hidden">
++      {/* Header: the game's teams and the game-wide actions, on one line */}
++      <header className="shrink-0 border-b bg-primary text-primary-foreground">
++        <div className="px-3 py-2 lg:px-4 flex flex-wrap items-center gap-x-3 gap-y-2">
++          <div className="flex items-center gap-2 mr-1">
++            <div className="w-7 h-7 rounded-full bg-accent flex items-center justify-center text-accent-foreground font-bold text-sm">⚾</div>
++            <div className="leading-tight">
++              <h1 className="text-base font-bold tracking-tight">Voice Scorekeeper</h1>
++              <p className="text-[11px] opacity-75">Atlantic League Baseball</p>
++            </div>
+           </div>
+-          <div className="flex-1 min-w-[10rem]">
+-            <h1 className="text-lg font-bold tracking-tight">Voice Scorekeeper</h1>
+-            <p className="text-xs opacity-75">Atlantic League Baseball</p>
++
++          <div className="flex flex-wrap items-center gap-1.5 text-sm min-w-0">
++            <Input
++              aria-label="Away team"
++              value={teamNames.away}
++              onChange={(e) => setTeam("away", e.target.value)}
++              placeholder="Away team"
++              className="h-8 w-36 sm:w-40 font-semibold bg-primary-foreground text-foreground"
++            />
++            <span className="opacity-75">at</span>
++            <Input
++              aria-label="Home team"
++              value={teamNames.home}
++              onChange={(e) => setTeam("home", e.target.value)}
++              placeholder="Home team"
++              className="h-8 w-36 sm:w-40 font-semibold bg-primary-foreground text-foreground"
++            />
++            <label className="flex items-center gap-1.5 ml-1 opacity-90">
++              Innings
++              <select
++                value={innings}
++                onChange={(e) => handleInnings(Number(e.target.value))}
++                className="h-8 rounded-md border bg-primary-foreground px-1.5 text-foreground"
++                title="Scheduled innings. Seven for the second game of a doubleheader"
++              >
++                <option value={9}>9</option>
++                <option value={7}>7</option>
++              </select>
++            </label>
+           </div>
+ 
+-          <Button
+-            size="sm"
+-            variant="secondary"
+-            onClick={handleUndo}
+-            disabled={log.length === 0 || editing != null}
+-            title="Take back the last confirmed play"
+-          >
++          <div className="flex-1" />
++
++          {/* whether confirmed plays are reaching the database */}
++          {(savedCount > 0 || saveError) && (
++            <span
++              className={`text-[11px] max-w-[16rem] truncate rounded px-2 py-1 ${saveError ? "bg-destructive text-destructive-foreground" : "opacity-75"}`}
++              title={saveError ?? undefined}
++            >
++              {saveError ? `Not saving: ${saveError}` : `${savedCount} ${savedCount === 1 ? "play" : "plays"} saved`}
++            </span>
++          )}
++
++          <Button size="sm" variant="secondary" onClick={handleUndo} disabled={log.length === 0 || editing != null} title="Take back the last confirmed play">
+             <Undo2 className="w-4 h-4 mr-1" /> Undo
+           </Button>
+ 
+@@ -764,122 +862,76 @@ const Index = () => {
+         </div>
+       </header>
+ 
+-      <main className="max-w-7xl mx-auto px-4 py-6 lg:px-8 space-y-6">
+-        {/* Teams */}
+-        <div className="flex flex-wrap items-center gap-2 text-sm">
+-          <Input
+-            aria-label="Away team"
+-            value={teamNames.away}
+-            onChange={(e) => setTeam("away", e.target.value)}
+-            placeholder="Away team"
+-            className="w-44 font-semibold"
+-          />
+-          <span className="text-muted-foreground">at</span>
+-          <Input
+-            aria-label="Home team"
+-            value={teamNames.home}
+-            onChange={(e) => setTeam("home", e.target.value)}
+-            placeholder="Home team"
+-            className="w-44 font-semibold"
++      {/* Everything on one screen on a laptop: scoring on the left, the field
++          and the scorecard in the middle, the play-by-play and lineups on the
++          right. Each column scrolls on its own if it has to, the page never
++          does. Phones stack the columns in the same order */}
++      <main className="flex-1 min-h-0 grid grid-cols-1 gap-3 p-3 lg:grid-cols-[22rem_minmax(0,1fr)] xl:grid-cols-[23rem_minmax(0,1fr)_24rem] 2xl:grid-cols-[26rem_minmax(0,1fr)_28rem]">
++        {/* ------------------------------------------------ scoring */}
++        <section className="min-h-0 flex flex-col gap-3 lg:overflow-y-auto lg:pr-0.5" aria-label="Score a play">
++          <Scoreboard
++            state={gameState}
++            teamNames={shownTeams}
++            atBat={atBat}
++            pitcher={pitcherNow}
++            pitches={pitchesNow?.pitches ?? null}
++            count={count}
+           />
+-          <label className="flex items-center gap-2 text-muted-foreground ml-2">
+-            Innings
+-            <select
+-              value={innings}
+-              onChange={(e) => handleInnings(Number(e.target.value))}
+-              className="h-9 rounded-md border bg-background px-2 text-foreground"
+-              title="Scheduled innings. Seven for the second game of a doubleheader"
+-            >
+-              <option value={9}>9</option>
+-              <option value={7}>7</option>
+-            </select>
+-          </label>
+-        </div>
+ 
+-        {/* Scoreboard */}
+-        <Scoreboard
+-          state={gameState}
+-          teamNames={shownTeams}
+-          atBat={atBat}
+-          pitcher={pitcherNow}
+-          pitches={pitchesNow?.pitches ?? null}
+-          count={count}
+-        />
+-        <LineScore log={log} state={gameState} teamNames={shownTeams} innings={innings} />
+-
+-        {/* Whether confirmed plays are actually reaching the database */}
+-        {(savedCount > 0 || saveError) && (
+-          <div
+-            className={`rounded-lg px-3 py-2 text-xs ${
+-              saveError ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"
+-            }`}
+-          >
+-            {saveError
+-              ? `Not saving to database: ${saveError}`
+-              : `${savedCount} ${savedCount === 1 ? "play" : "plays"} saved to database`}
+-          </div>
+-        )}
+-
+-        {/* two columns on wide screens: scoring on the left, the game so far on
+-            the right. phones stack them in the same order */}
+-        <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
+-          <section className="space-y-6" aria-label="Score a play">
+-            {editing != null && editedEntry && (
+-              <div className="rounded-xl border-2 border-primary/40 bg-primary/5 p-4 flex items-start gap-3" role="status">
+-                <Pencil className="w-4 h-4 mt-0.5 shrink-0 text-primary" />
+-                <div className="flex-1 text-sm">
+-                  <p className="font-semibold">
+-                    Editing play #{editing + 1} ({inningLabel(editedEntry.before)}, {describeSituation(editedEntry.before)})
+-                  </p>
+-                  <p className="text-muted-foreground">
+-                    Was: {editedEntry.play.description}. Say or type what really happened; every play after it is worked out
+-                    again when you confirm.
+-                  </p>
+-                </div>
+-                <Button size="sm" variant="ghost" onClick={handleCancelEdit}>
+-                  <X className="w-4 h-4 mr-1" /> Cancel
+-                </Button>
+-              </div>
+-            )}
+-
+-            {gameState.final && editing == null && (
+-              <div className="rounded-xl border bg-muted p-4 text-sm" role="status">
++          {editing != null && editedEntry && (
++            <div className="rounded-xl border-2 border-primary/40 bg-primary/5 p-3 flex items-start gap-2" role="status">
++              <Pencil className="w-4 h-4 mt-0.5 shrink-0 text-primary" />
++              <div className="flex-1 text-sm">
+                 <p className="font-semibold">
+-                  Final: {shownTeams.away} {gameState.score.away}, {shownTeams.home} {gameState.score.home}
++                  Editing play #{editing + 1} ({inningLabel(editedEntry.before)}, {describeSituation(editedEntry.before)})
+                 </p>
+-                <p className="text-muted-foreground">
+-                  The game is over. Edit or undo a play to change it, or export the game.
++                <p className="text-muted-foreground text-xs">
++                  Was: {editedEntry.play.description}. Say or type what really happened; every play after it is worked out
++                  again when you confirm.
+                 </p>
+               </div>
+-            )}
+-
+-            {/* Voice recorder */}
+-            <div className="bg-card border rounded-xl p-6 space-y-5">
+-              <VoiceRecorder onTranscriptReady={handleTranscript} isProcessing={isProcessing} />
+-
+-              {/* typing is the fallback when the mic or the room won't cooperate */}
+-              <form onSubmit={handleTyped} className="flex gap-2 max-w-md mx-auto">
+-                <div className="relative flex-1">
+-                  <Keyboard className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+-                  <Input
+-                    value={typed}
+-                    onChange={(e) => setTyped(e.target.value)}
+-                    placeholder={
+-                      question ? 'Answer here: "scored", "third", "held"' : 'Or type a play: "6-3", "Judge doubles to left"'
+-                    }
+-                    className="pl-9"
+-                    aria-label="Type a play"
+-                    disabled={isProcessing}
+-                  />
+-                </div>
+-                <Button type="submit" variant="outline" disabled={!typed.trim() || isProcessing}>
+-                  Score
+-                </Button>
+-              </form>
++              <Button size="sm" variant="ghost" className="h-7" onClick={handleCancelEdit}>
++                <X className="w-4 h-4 mr-1" /> Cancel
++              </Button>
++            </div>
++          )}
++
++          {gameState.final && editing == null && (
++            <div className="rounded-xl border bg-muted p-3 text-sm" role="status">
++              <p className="font-semibold">
++                Final: {shownTeams.away} {gameState.score.away}, {shownTeams.home} {gameState.score.home}
++              </p>
++              <p className="text-muted-foreground text-xs">The game is over. Edit or undo a play to change it, or export the game.</p>
++            </div>
++          )}
++
++          {/* Voice, typing and pitches */}
++          <div className="bg-card border rounded-xl p-3 space-y-3">
++            <VoiceRecorder onTranscriptReady={handleTranscript} isProcessing={isProcessing} />
++
++            {/* typing is the fallback when the mic or the room won't cooperate */}
++            <form onSubmit={handleTyped} className="flex gap-2">
++              <div className="relative flex-1">
++                <Keyboard className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
++                <Input
++                  value={typed}
++                  onChange={(e) => setTyped(e.target.value)}
++                  placeholder={question ? 'Answer here: "scored", "third", "held"' : 'Or type a play: "6-3", "Judge doubles to left"'}
++                  className="pl-9"
++                  aria-label="Type a play"
++                  disabled={isProcessing}
++                />
++              </div>
++              <Button type="submit" variant="outline" disabled={!typed.trim() || isProcessing}>
++                Score
++              </Button>
++            </form>
+ 
+-              {/* pitch by pitch: every pitch of the at bat goes on the count,
+-                  and onto the play that ends it */}
+-              <div className="max-w-md mx-auto space-y-2" aria-label="Pitches">
++            {/* pitch by pitch: every pitch of the at bat goes on the count, and
++                onto the play that ends it. Out of the way while a play is up
++                for review */}
++            {!currentPlay && (
++              <div className="space-y-1.5" aria-label="Pitches">
+                 <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                   <span>
+                     Count <span className="font-semibold text-foreground tabular-nums">{formatCount(count)}</span>
+@@ -890,7 +942,7 @@ const Index = () => {
+                     )}
+                   </span>
+                   {pendingPitches.length > 0 && (
+-                    <Button size="sm" variant="ghost" className="h-6 text-xs" onClick={undoPitch} disabled={!!currentPlay}>
++                    <Button size="sm" variant="ghost" className="h-6 text-xs" onClick={undoPitch}>
+                       <Undo2 className="w-3.5 h-3.5 mr-1" /> Undo pitch
+                     </Button>
+                   )}
+@@ -902,108 +954,152 @@ const Index = () => {
+                       type="button"
+                       variant="outline"
+                       size="sm"
+-                      className="h-auto py-1.5 flex-col gap-0 text-xs whitespace-normal leading-tight"
++                      className="h-auto py-1.5 px-1 flex-col gap-0 text-xs whitespace-normal leading-tight"
+                       onClick={() => addPitch(code)}
+-                      disabled={!!currentPlay || editing != null || !!gameState.final || isProcessing}
+-                      title={`${PITCH_LABELS[code]} (key ${code})`}
++                      disabled={editing != null || !!gameState.final || isProcessing}
++                      title={`${PITCH_LABELS[code]} (key ${code}). Or say it: "ball", "strike looking", "foul"`}
+                     >
+                       <span>{PITCH_LABELS[code]}</span>
+                       <kbd className="text-[10px] font-mono text-muted-foreground">{code}</kbd>
+                     </Button>
+                   ))}
+                 </div>
+-                <p className="text-[11px] text-muted-foreground text-center">
+-                  Or say it: "ball", "strike looking", "swinging strike", "foul". Then call the play when the ball is put in
+-                  play.
+-                </p>
+-              </div>
+-            </div>
+-
+-            {/* Transcript shown while processing */}
+-            {isProcessing && lastTranscript && (
+-              <div className="bg-muted rounded-lg p-4 text-sm animate-pulse">
+-                <span className="text-xs uppercase tracking-wider text-muted-foreground block mb-1">
+-                  Processing
+-                </span>
+-                <p>"{lastTranscript}"</p>
+               </div>
+             )}
++          </div>
+ 
+-            {/* Current play for review */}
+-            {currentPlay && (
+-              <div>
+-                <div className="flex items-baseline justify-between gap-3 mb-3">
+-                  <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+-                    Review This Play
+-                  </h2>
+-                  {parseInfo && (
+-                    <span className="text-xs text-muted-foreground">
+-                      {parseInfo.source === "shorthand" ? "Shorthand" : "AI"} · {(parseInfo.ms / 1000).toFixed(1)}s
+-                    </span>
+-                  )}
+-                </div>
+-                {lastTranscript && (
+-                  <p className="text-xs text-muted-foreground mb-3">Heard: "{lastTranscript}"</p>
+-                )}
+-                {warnings.length > 0 && (
+-                  <ul className="mb-3 rounded-lg bg-warning/15 text-foreground text-sm px-4 py-3 space-y-1 list-disc list-inside">
+-                    {warnings.map((w) => (
+-                      <li key={w}>{w}</li>
+-                    ))}
+-                  </ul>
+-                )}
+-                {question && (
+-                  <div className="mb-3">
+-                    <ClarifyPanel
+-                      key={question.id}
+-                      question={question}
+-                      remaining={questions.length}
+-                      answered={resolved.length - (reviewBase?.resolved.length ?? 0)}
+-                      onPick={handlePick}
+-                      onText={(text) => handleAnswerText(text)}
+-                      onSkip={handleSkip}
+-                      onStartOver={handleStartOver}
+-                    />
+-                  </div>
++          {/* Transcript shown while processing */}
++          {isProcessing && lastTranscript && (
++            <div className="bg-muted rounded-lg px-3 py-2 text-sm animate-pulse">
++              <span className="text-xs uppercase tracking-wider text-muted-foreground mr-2">Processing</span>"{lastTranscript}"
++            </div>
++          )}
++
++          {/* Current play for review */}
++          {currentPlay && (
++            <div>
++              <div className="flex items-baseline justify-between gap-3 mb-1.5">
++                <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Review this play</h2>
++                {parseInfo && (
++                  <span className="text-xs text-muted-foreground">
++                    {parseInfo.source === "shorthand" ? "Shorthand" : "AI"} · {(parseInfo.ms / 1000).toFixed(1)}s
++                  </span>
+                 )}
+-                <PlayCard play={currentPlay} onConfirm={handleConfirm} onReject={handleReject} confirmDisabled={mustAnswer} />
+-                <p className="text-xs text-muted-foreground mt-2 text-center">
+-                  {mustAnswer ? "Answer above to confirm · Esc to reject" : "Enter to confirm · Esc to reject"}
+-                </p>
+               </div>
+-            )}
++              {lastTranscript && <p className="text-xs text-muted-foreground mb-2">Heard: "{lastTranscript}"</p>}
++              {warnings.length > 0 && (
++                <ul className="mb-2 rounded-lg bg-warning/15 text-foreground text-sm px-3 py-2 space-y-1 list-disc list-inside">
++                  {warnings.map((w) => (
++                    <li key={w}>{w}</li>
++                  ))}
++                </ul>
++              )}
++              {question && (
++                <div className="mb-2">
++                  <ClarifyPanel
++                    key={question.id}
++                    question={question}
++                    remaining={questions.length}
++                    answered={resolved.length - (reviewBase?.resolved.length ?? 0)}
++                    onPick={handlePick}
++                    onText={(text) => handleAnswerText(text)}
++                    onSkip={handleSkip}
++                    onStartOver={handleStartOver}
++                  />
++                </div>
++              )}
++              <PlayCard play={currentPlay} onConfirm={handleConfirm} onReject={handleReject} confirmDisabled={mustAnswer} />
++              <p className="text-xs text-muted-foreground mt-1.5 text-center">
++                {mustAnswer ? "Answer above to confirm · Esc to reject" : "Enter to confirm · Esc to reject"}
++              </p>
++            </div>
++          )}
++        </section>
++
++        {/* ------------------------------------------------ the field */}
++        <section className="min-h-0 flex flex-col gap-3" aria-label="The game">
++          <LineScore log={log} state={gameState} teamNames={shownTeams} innings={innings} />
++
++          <Tabs value={fieldTab} onValueChange={(v) => setFieldTab(v as "spray" | "scorecard")} className="flex-1 min-h-0 flex flex-col bg-card border rounded-xl p-3">
++            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
++              <TabsList className="h-8">
++                <TabsTrigger value="spray" className={panelTab}>
++                  Spray chart
++                </TabsTrigger>
++                <TabsTrigger value="scorecard" className={panelTab}>
++                  Scorecard
++                </TabsTrigger>
++              </TabsList>
++              {fieldTab === "scorecard" && (
++                <div className="flex rounded-md border overflow-hidden text-xs" role="group" aria-label="Scorecard for">
++                  {(["away", "home"] as Team[]).map((t) => (
++                    <button
++                      key={t}
++                      onClick={() => setCardTeam(t)}
++                      className={`px-2.5 py-1 max-w-[9rem] truncate ${cardTeam === t ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
++                      aria-pressed={cardTeam === t}
++                    >
++                      {shownTeams[t]}
++                    </button>
++                  ))}
++                </div>
++              )}
++            </div>
++            <TabsContent value="spray" className="mt-0 flex-1 min-h-0 overflow-y-auto">
++              <SprayChart
++                plays={confirmedPlays}
++                teamNames={shownTeams}
++                batting={batting}
++                highlight={hoveredPlay}
++                runners={gameState.final ? undefined : gameState.runners}
++                onMove={handleSprayMove}
++                className="max-w-xl lg:max-h-[calc(100vh-20rem)]"
++                bare
++              />
++            </TabsContent>
++            <TabsContent value="scorecard" className="mt-0 flex-1 min-h-0 overflow-auto">
++              <Scorecard
++                log={log}
++                state={gameState}
++                team={cardTeam}
++                innings={innings}
++                highlight={hoveredPlay}
++                onHighlight={setHoveredPlay}
++                dueUp={dueUp[cardTeam]}
++              />
++            </TabsContent>
++          </Tabs>
++        </section>
++
++        {/* ------------------------------------------------ the game so far */}
++        <section className="min-h-0 flex flex-col lg:col-span-2 xl:col-span-1" aria-label="Game so far">
++          <Tabs value={logTab} onValueChange={(v) => setLogTab(v as "plays" | "lineups")} className="flex-1 min-h-0 flex flex-col bg-card border rounded-xl p-3">
++            <div className="flex items-center justify-between gap-2 mb-2">
++              <TabsList className="h-8">
++                <TabsTrigger value="plays" className={panelTab}>
++                  Play-by-play ({log.length})
++                </TabsTrigger>
++                <TabsTrigger value="lineups" className={panelTab}>
++                  Lineups
++                </TabsTrigger>
++              </TabsList>
++              {logTab === "plays" && log.length > 0 && (
++                <Button size="sm" variant="ghost" onClick={handleUndo} disabled={editing != null} className="h-7 text-xs">
++                  <Trash2 className="w-3.5 h-3.5 mr-1" /> Remove last
++                </Button>
++              )}
++            </div>
+ 
+-            {/* keyed by game so a reset opens both cards for entry again */}
+-            <LineupPanel
+-              key={startedAt}
+-              lineups={lineups}
+-              teamNames={shownTeams}
+-              batting={batting}
+-              dueUp={dueUp}
+-              pitching={pitching}
+-              pitchCounts={pitchCounts}
+-              pitchesNow={pitchesNow}
+-              onChange={handleLineup}
+-              onMarkDueUp={handleMarkDueUp}
+-              onPitch={handlePitch}
+-            />
+-          </section>
+-
+-          <section className="space-y-6" aria-label="Game so far">
+-            {/* Confirmed plays log */}
+-            <div className="bg-card border rounded-xl p-6">
+-              <div className="flex items-center justify-between mb-3">
+-                <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+-                  Confirmed Plays ({log.length})
+-                </h2>
+-                {log.length > 0 && (
+-                  <Button size="sm" variant="ghost" onClick={handleUndo} disabled={editing != null} className="h-7 text-xs">
+-                    <Trash2 className="w-3.5 h-3.5 mr-1" /> Remove last
+-                  </Button>
+-                )}
+-              </div>
++            <TabsContent value="plays" className="mt-0 flex-1 min-h-0 flex flex-col">
++              {(challenges.away.used > 0 || challenges.home.used > 0) && (
++                <p className="text-xs text-muted-foreground mb-2">
++                  Challenges: {(["away", "home"] as Team[])
++                    .map((t) => `${shownTeams[t]} ${challenges[t].used} (${challenges[t].overturned} overturned)`)
++                    .join(" · ")}
++                </p>
++              )}
+               {problems.length > 0 && (
+-                <div className="mb-3 rounded-lg bg-warning/15 px-4 py-3 text-sm space-y-1">
++                <div className="mb-2 rounded-lg bg-warning/15 px-3 py-2 text-sm space-y-1">
+                   <p className="font-semibold">After the change, these plays don't add up:</p>
+                   <ul className="space-y-1">
+                     {problems.map((p) => (
+@@ -1020,47 +1116,67 @@ const Index = () => {
+               {log.length === 0 ? (
+                 <p className="text-sm text-muted-foreground">No plays yet.</p>
+               ) : (
+-                <div className="space-y-2 lg:max-h-[28rem] lg:overflow-y-auto lg:pr-1">
++                <div className="space-y-1.5 flex-1 min-h-0 max-h-[32rem] lg:max-h-none overflow-y-auto pr-1">
+                   {[...log].reverse().map(({ play, before, after }, i) => {
+                     const index = log.length - 1 - i;
+-                    const team = before.half === "top" ? "away" : "home";
++                    const team = battingTeam(before.half);
+                     const runs = after.score[team] - before.score[team];
+                     return (
+                       <div
+                         key={index}
+                         onMouseEnter={() => setHoveredPlay(index)}
+                         onMouseLeave={() => setHoveredPlay((h) => (h === index ? null : h))}
+-                        className={`group rounded-lg p-3 text-sm flex items-center gap-3 ${
+-                          editing === index ? "bg-primary/10 ring-2 ring-primary/40" : "bg-muted"
++                        className={`group rounded-lg px-2.5 py-2 text-sm flex items-start gap-2 ${
++                          editing === index ? "bg-primary/10 ring-2 ring-primary/40" : hoveredPlay === index ? "bg-amber-100" : "bg-muted"
+                         }`}
+                       >
+-                        <span className="shrink-0 w-10 text-xs text-muted-foreground tabular-nums leading-tight">
++                        <span className="shrink-0 w-9 text-xs text-muted-foreground tabular-nums leading-tight pt-0.5">
+                           <span className="block">#{index + 1}</span>
+                           {inningLabel(before)}
+                         </span>
+-                        <span className="shrink-0 text-xs bg-primary text-primary-foreground rounded px-2 py-0.5 uppercase font-bold">
+-                          {play.action}
+-                        </span>
+-                        <span className="text-foreground flex-1 min-w-0">
+-                          {play.description}
+-                          {play.hit_type && play.hit_location && (
+-                            <span className="text-muted-foreground text-xs ml-2">
+-                              — {play.hit_type} to {play.hit_location}
+-                            </span>
+-                          )}
++                        <span className="flex-1 min-w-0">
++                          <span className="flex items-center gap-1.5 flex-wrap">
++                            <span className="text-[10px] bg-primary text-primary-foreground rounded px-1.5 py-0.5 uppercase font-bold">{play.action}</span>
++                            {runs > 0 && (
++                              <span className="text-xs text-accent font-bold">
++                                +{runs} {runs === 1 ? "run" : "runs"}
++                              </span>
++                            )}
++                          </span>
++                          <span className="block text-foreground leading-snug mt-0.5">
++                            {play.description}
++                            {play.hit_type && play.hit_location && (
++                              <span className="text-muted-foreground text-xs ml-1">
++                                — {play.hit_type} to {play.hit_location}
++                              </span>
++                            )}
++                          </span>
+                           {play.pitches && play.pitches.length > 0 && (
+                             <span className="block text-xs text-muted-foreground font-mono tracking-wider" title="Pitches, in order">
+                               {play.count ? `${play.count} · ` : ""}
+                               {play.pitches.join(" ")}
+                             </span>
+                           )}
++                          {play.challenge && (
++                            <span
++                              className={`mt-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
++                                play.challenge.result === "overturned" ? "bg-amber-200 text-amber-900" : "bg-slate-200 text-slate-800"
++                              }`}
++                            >
++                              <Flag className="w-3 h-3" fill="currentColor" />
++                              {challengeLabel(play.challenge, shownTeams)}
++                            </span>
++                          )}
+                         </span>
+-                        {runs > 0 && (
+-                          <span className="shrink-0 text-xs text-accent font-bold">
+-                            +{runs} {runs === 1 ? "run" : "runs"}
+-                          </span>
+-                        )}
+-                        <span className="shrink-0 flex gap-0.5">
++                        <span className="shrink-0 flex">
++                          <ChallengeDialog
++                            index={index}
++                            play={play}
++                            teamNames={shownTeams}
++                            fielding={team === "away" ? "home" : "away"}
++                            disabled={isProcessing || (editing != null && editing !== index)}
++                            onSave={handleChallenge}
++                          />
+                           <Button
+                             size="icon"
+                             variant="ghost"
+@@ -1105,12 +1221,27 @@ const Index = () => {
+                   })}
+                 </div>
+               )}
+-            </div>
+-
+-            {/* Spray Chart */}
+-            <SprayChart plays={confirmedPlays} teamNames={shownTeams} batting={batting} highlight={hoveredPlay} />
+-          </section>
+-        </div>
++            </TabsContent>
++
++            {/* kept mounted, so a half-typed lineup survives switching tabs;
++                keyed by game so a reset opens both cards for entry again */}
++            <TabsContent value="lineups" forceMount className="mt-0 flex-1 min-h-0 overflow-y-auto data-[state=inactive]:hidden">
++              <LineupPanel
++                key={startedAt}
++                lineups={lineups}
++                teamNames={shownTeams}
++                batting={batting}
++                dueUp={dueUp}
++                pitching={pitching}
++                pitchCounts={pitchCounts}
++                pitchesNow={pitchesNow}
++                onChange={handleLineup}
++                onMarkDueUp={handleMarkDueUp}
++                onPitch={handlePitch}
++              />
++            </TabsContent>
++          </Tabs>
++        </section>
+       </main>
+     </div>
+   );
+diff --git a/src/types/game.ts b/src/types/game.ts
+index f11cb81..642e350 100644
+--- a/src/types/game.ts
++++ b/src/types/game.ts
+@@ -45,6 +45,20 @@ export interface Play {
+   // B ball, C called strike, S swinging strike, F foul, T foul tip, X in
+   // play, H hit by pitch. Missing on plays scored without pitches
+   pitches?: string[] | null;
++  // where the scorer dragged the ball on the spray chart, in the chart's
++  // own units; when set it wins over the spot worked out from the words
++  spray?: { x: number; y: number; was?: string | null } | null;
++  // a manager's challenge of the call on this play, and how it came out
++  challenge?: Challenge | null;
++}
++
++export interface Challenge {
++  // the team that challenged
++  team: "away" | "home";
++  // "stands": the call on the field was upheld; "overturned": it was
++  // reversed, and the play was scored again the way the review saw it
++  result: "stands" | "overturned";
++  note?: string | null;
+ }
+ 
+ export const INITIAL_GAME_STATE: GameState = {
+@@ -147,6 +161,53 @@ export function runnersAfter(state: GameState, play: Play): GameState["runners"]
+   return runners;
+ }
+ 
++// A runner can't share a base. When the batter, or another runner, takes a
++// base whose runner the play doesn't move, that runner is forced up one, and
++// so on ahead of him. A parser reading "Soto walks" with the bases loaded
++// often moves only the batter; without this the runner on first vanished
++// and the run forced in from third never scored. Runners the play does move
++// are left as they are, so this only ever fills in the forced minimum.
++const FORCED_RBI = new Set(["walk", "hit by pitch", "single", "double", "triple"]);
++const BASES = ["1st", "2nd", "3rd"] as const;
++const KEYS = { "1st": "first", "2nd": "second", "3rd": "third" } as const;
++
++export function withForcedRunners(play: Play, state: GameState): Play {
++  const action = play.action.toLowerCase();
++  // a home run brings in everyone on base, listed or not, and the batter: each
++  // of them is a run for the box score and an rbi for the batter
++  if (action === "home run") {
++    const listed = new Set(play.runners.map((r) => r.from));
++    const added: Play["runners"] = BASES.filter((b) => state.runners[KEYS[b]] && !listed.has(b)).map((b) => {
++      const name = state.runners[KEYS[b]]!;
++      return { from: b, to: "home", runner: name.toLowerCase() === "runner" ? null : name };
++    });
++    if (!listed.has("home")) added.push({ from: "home", to: "home", runner: play.batter ?? null });
++    if (!added.length) return play;
++    const runners = [...play.runners, ...added].sort((a, b) => (a.from === "home" ? 9 : -BASES.indexOf(a.from as (typeof BASES)[number])) - (b.from === "home" ? 9 : -BASES.indexOf(b.from as (typeof BASES)[number])));
++    const crossed = runners.filter((r) => r.to === "home").length;
++    return { ...play, runners, rbi: Math.max(play.rbi || 0, crossed) };
++  }
++  const moved = new Set(play.runners.map((r) => r.from));
++  const coming = new Set(play.runners.filter((r) => r.to !== "out" && r.to !== "home").map((r) => r.to));
++  if (!moved.has("home")) {
++    const reach = actionToBase(action);
++    if (reach) coming.add(reach === "first" ? "1st" : reach === "second" ? "2nd" : "3rd");
++  }
++  const added: Play["runners"] = [];
++  BASES.forEach((base, i) => {
++    const runner = state.runners[KEYS[base]];
++    if (!runner || moved.has(base) || !coming.has(base)) return;
++    const to = BASES[i + 1] ?? "home";
++    added.push({ from: base, to, runner: runner.toLowerCase() === "runner" ? null : runner });
++    coming.add(to);
++  });
++  if (!added.length) return play;
++  const forcedIn = added.some((r) => r.to === "home") && FORCED_RBI.has(action) ? 1 : 0;
++  // lead runner first, the way the parsers list them
++  const order = (r: Play["runners"][number]) => (r.from === "home" ? 9 : -BASES.indexOf(r.from as (typeof BASES)[number]));
++  return { ...play, runners: [...play.runners, ...added].sort((a, b) => order(a) - order(b)), rbi: (play.rbi || 0) + forcedIn };
++}
++
+ // Every runner who crosses the plate counts, not just the ones credited as
+ // RBIs - a run on a wild pitch, passed ball or error is still a run. The rbi
+ // count is a floor in case the parser credited runs without listing the

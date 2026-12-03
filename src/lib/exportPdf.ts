@@ -2,7 +2,7 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { GameState } from "@/types/game";
 import { battingLines, battingTeam, lineScore, teamOf, type LoggedPlay, type Team } from "@/lib/boxScore";
-import { inningsPitched, pitchingLines } from "@/lib/pitching";
+import { era, inningsPitched, pitchingLines } from "@/lib/pitching";
 import { sequence } from "@/lib/pitches";
 import { challengeLabel } from "@/lib/challenges";
 import { average, describeRunners, fileBaseName, type GameInfo } from "@/lib/exportCsv";
@@ -197,10 +197,10 @@ export function exportPdf(log: LoggedPlay[], state: GameState, info: GameInfo) {
     const rows = pitching.filter((p) => p.team === team);
     autoTable(doc, {
       startY: y,
-      head: [[`${info.teamNames[team]} pitching`, "IP", "BF", "H", "R", "ER", "BB", "HBP", "K", "HR", "Pitches-strikes"]],
+      head: [[`${info.teamNames[team]} pitching`, "IP", "BF", "H", "R", "ER", "BB", "HBP", "K", "HR", "ERA", "Pitches-strikes"]],
       body: rows.length
-        ? rows.map((p) => [p.name, inningsPitched(p.outs), p.bf, p.h, p.r, p.er, p.bb, p.hbp, p.k, p.hr, p.pitches == null ? "" : p.strikes == null ? p.pitches : `${p.pitches}-${p.strikes}`])
-        : [["No pitching recorded yet", "", "", "", "", "", "", "", "", "", ""]],
+        ? rows.map((p) => [p.name, inningsPitched(p.outs), p.bf, p.h, p.r, p.er, p.bb, p.hbp, p.k, p.hr, era(p.er, p.outs), p.pitches == null ? "" : p.strikes == null ? p.pitches : `${p.pitches}-${p.strikes}`])
+        : [["No pitching recorded yet", "", "", "", "", "", "", "", "", "", "", ""]],
       theme: "striped",
       styles: { fontSize: 9, halign: "center", cellPadding: 3 },
       headStyles: { fillColor: NAVY },
